@@ -100,7 +100,7 @@
   --g-red: #d93025;
   --g-red-soft: #fce8e6;
   --g-red-ink: #c5221f;
-  --brand-mark-bg: #202124;
+  --brand-mark-bg: #1a73e8;
   --brand-mark-border: transparent;
 }
 
@@ -161,8 +161,8 @@
   --g-red: #f28b82;
   --g-red-soft: #5c1916;
   --g-red-ink: #fad2cf;
-  --brand-mark-bg: #303134;
-  --brand-mark-border: rgba(255, 255, 255, 0.16);
+  --brand-mark-bg: #1a73e8;
+  --brand-mark-border: rgba(255, 255, 255, 0.14);
 }
 
 * {
@@ -3825,8 +3825,8 @@ label.layer-row {
   animation: mark-pulse 1.8s ease-in-out infinite;
 }
 @keyframes mark-pulse {
-  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(32, 33, 36, 0.22); }
-  50% { transform: scale(1.04); box-shadow: 0 0 0 14px rgba(32, 33, 36, 0); }
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 0 rgba(26, 115, 232, 0.24); }
+  50% { transform: scale(1.04); box-shadow: 0 0 0 14px rgba(26, 115, 232, 0); }
 }
 .loading-title {
   font-family: var(--font-display);
