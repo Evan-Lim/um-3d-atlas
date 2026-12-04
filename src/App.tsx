@@ -19,6 +19,7 @@ import { ShareRouteModal } from './components/ShareRouteModal';
 import { TransitHubModal } from './components/TransitHubModal';
 import { ZoneBanner } from './components/ZoneBanner';
 import { ZoneDirectoryModal } from './components/ZoneDirectoryModal';
+import { UmLogoMark } from './components/UmLogoMark';
 import { type CameraCommand, UmMapCanvas, type UmContextBundle } from './components/UmMapCanvas';
 import { CampusRouter, distMeters } from './routing/pathfinder';
 import { applyZonePalette, zoneKindLabel } from './theme';
@@ -2375,13 +2376,15 @@ export function App() {
 
       <nav className="app-rail" aria-label="Primary navigation">
         <div className="rail-brand" onClick={resetToCampus} style={{ cursor: 'pointer' }} title="Reset campus view">
-          <span className="rail-brand__mark">UM</span>
-          <span className="rail-brand__text">3D Atlas</span>
+          <span className="rail-brand__mark" aria-label="Universiti Malaya campus boundary logo">
+            <UmLogoMark size={24} />
+          </span>
+          <span className="rail-brand__text">UM Atlas</span>
         </div>
         <div className="rail-nav">
           <button
             type="button"
-            className={`rail-item${zoneDirectoryOpen ? ' is-active' : ''}`}
+            className={`rail-item rail-item--blue${zoneDirectoryOpen ? ' is-active' : ''}`}
             onClick={() => {
               setOverviewActive(false);
               togglePanel('explore');
@@ -2396,7 +2399,7 @@ export function App() {
           </button>
           <button
             type="button"
-            className={`rail-item${transitHubOpen || Boolean(highlightedTransitId) ? ' is-active' : ''}`}
+            className={`rail-item rail-item--amber${transitHubOpen || Boolean(highlightedTransitId) ? ' is-active' : ''}`}
             onClick={() => {
               setOverviewActive(false);
               togglePanel('transit');
@@ -2411,7 +2414,7 @@ export function App() {
           </button>
           <button
             type="button"
-            className={`rail-item${communityOpen ? ' is-active' : ''}`}
+            className={`rail-item rail-item--red${communityOpen ? ' is-active' : ''}`}
             onClick={() => {
               setOverviewActive(false);
               togglePanel('community');
@@ -2426,7 +2429,7 @@ export function App() {
           </button>
           <button
             type="button"
-            className={`rail-item${savedSheetOpen ? ' is-active' : ''}`}
+            className={`rail-item rail-item--green${savedSheetOpen ? ' is-active' : ''}`}
             onClick={() => {
               setOverviewActive(false);
               togglePanel('saved');
@@ -2441,7 +2444,7 @@ export function App() {
           </button>
           <button
             type="button"
-            className={`rail-item${directionsOpen ? ' is-active' : ''}`}
+            className={`rail-item rail-item--blue${directionsOpen ? ' is-active' : ''}`}
             onClick={() => {
               if (directionsOpen) {
                 closeActivePanel();
@@ -2932,7 +2935,7 @@ export function App() {
       <nav className="app-mobilebar" aria-label="Primary navigation">
         <button
           type="button"
-          className={`mobile-bar__item${zoneDirectoryOpen ? ' is-active' : ''}`}
+          className={`mobile-bar__item mobile-bar__item--blue${zoneDirectoryOpen ? ' is-active' : ''}`}
           onClick={() => togglePanel('explore')}
           disabled={navActive}
         >
@@ -2941,7 +2944,7 @@ export function App() {
         </button>
         <button
           type="button"
-          className={`mobile-bar__item${transitHubOpen || Boolean(highlightedTransitId) ? ' is-active' : ''}`}
+          className={`mobile-bar__item mobile-bar__item--amber${transitHubOpen || Boolean(highlightedTransitId) ? ' is-active' : ''}`}
           onClick={() => togglePanel('transit')}
           disabled={navActive}
         >
@@ -2950,7 +2953,7 @@ export function App() {
         </button>
         <button
           type="button"
-          className={`mobile-bar__item${communityOpen ? ' is-active' : ''}`}
+          className={`mobile-bar__item mobile-bar__item--red${communityOpen ? ' is-active' : ''}`}
           onClick={() => togglePanel('community')}
           disabled={navActive}
         >
@@ -2959,7 +2962,7 @@ export function App() {
         </button>
         <button
           type="button"
-          className={`mobile-bar__item${savedSheetOpen ? ' is-active' : ''}`}
+          className={`mobile-bar__item mobile-bar__item--green${savedSheetOpen ? ' is-active' : ''}`}
           onClick={() => togglePanel('saved')}
           disabled={navActive}
         >
@@ -2968,7 +2971,7 @@ export function App() {
         </button>
         <button
           type="button"
-          className={`mobile-bar__item${directionsOpen ? ' is-active' : ''}`}
+          className={`mobile-bar__item mobile-bar__item--blue${directionsOpen ? ' is-active' : ''}`}
           onClick={() => {
             if (directionsOpen) {
               closeActivePanel();
@@ -2987,7 +2990,9 @@ export function App() {
 
       {loading && (
         <div className="loading-screen">
-          <div className="loading-mark">UM</div>
+          <div className="loading-mark">
+            <UmLogoMark size={36} />
+          </div>
           <div className="loading-title">UM 3D Atlas</div>
           <div className="loading-sub">
             Loading campus geometry and transit data{loadingZeroWidthMark}

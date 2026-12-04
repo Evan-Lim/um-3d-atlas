@@ -76,7 +76,7 @@ export function CampusConditionsBar({
   return (
     <div
       ref={rootRef}
-      className={`conditions-dock${hasRightBanner ? ' has-banner-above' : ''}`}
+      className={`conditions-dock${hasRightBanner ? ' has-banner-above' : ''}${expanded ? ' is-open' : ''}`}
       aria-label="Campus elevation and weather conditions"
     >
       <button
@@ -132,7 +132,7 @@ export function CampusConditionsBar({
       </button>
 
       {expanded && (
-        <div className="conditions-popover m3-panel" role="dialog" aria-label="Campus conditions outlook">
+        <div className="conditions-popover m3-panel m3-scroll" role="dialog" aria-label="Campus conditions outlook">
           <div className="conditions-popover__head">
             <div>
               <p className="conditions-popover__title">UM Campus Conditions</p>

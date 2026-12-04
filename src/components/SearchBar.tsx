@@ -30,15 +30,20 @@ interface SearchBarProps {
   focusSignal?: number;
 }
 
-const CHIPS: { id: SearchFilterChip; label: string; icon: IconName }[] = [
-  { id: 'all', label: 'All', icon: 'zones' },
-  { id: 'faculty', label: 'Faculties', icon: 'graduation' },
-  { id: 'college', label: 'Colleges (KK)', icon: 'building' },
-  { id: 'institute', label: 'Institutes', icon: 'globe' },
-  { id: 'community', label: 'Places', icon: 'community' },
-  { id: 'room', label: 'Rooms', icon: 'door' },
-  { id: 'transit', label: 'Transit', icon: 'bus' },
-  { id: 'gate', label: 'Gates', icon: 'pin' },
+const CHIPS: {
+  id: SearchFilterChip;
+  label: string;
+  icon: IconName;
+  tone: 'blue' | 'green' | 'amber' | 'red';
+}[] = [
+  { id: 'all', label: 'All', icon: 'zones', tone: 'blue' },
+  { id: 'faculty', label: 'Faculties', icon: 'graduation', tone: 'blue' },
+  { id: 'college', label: 'Colleges (KK)', icon: 'building', tone: 'green' },
+  { id: 'institute', label: 'Institutes', icon: 'globe', tone: 'green' },
+  { id: 'community', label: 'Places', icon: 'community', tone: 'red' },
+  { id: 'room', label: 'Rooms', icon: 'door', tone: 'amber' },
+  { id: 'transit', label: 'Transit', icon: 'bus', tone: 'amber' },
+  { id: 'gate', label: 'Gates', icon: 'pin', tone: 'red' },
 ];
 
 const ICON_FOR_KIND: Record<string, IconName> = {
@@ -299,13 +304,13 @@ export function SearchBar({
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  className={`m3-chip m3-chip--elevated${selected ? ' is-selected' : ''}`}
+                  className={`m3-chip m3-chip--elevated m3-chip--${c.tone}${selected ? ' is-selected' : ''}`}
                   onClick={() => {
                     onChangeChip(c.id);
                     setFocused(true);
                   }}
                 >
-                  <Icon name={selected ? 'check' : c.icon} size={14} />
+                  <Icon name={selected ? 'check' : c.icon} size={14} className="m3-chip__ico" />
                   <span>{c.label}</span>
                 </button>
               );
@@ -363,10 +368,10 @@ export function SearchBar({
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  className={`m3-chip${selected ? ' is-selected' : ''}`}
+                  className={`m3-chip m3-chip--${c.tone}${selected ? ' is-selected' : ''}`}
                   onClick={() => onChangeChip(c.id)}
                 >
-                  {selected && <Icon name="check" size={13} />}
+                  {selected && <Icon name="check" size={13} className="m3-chip__ico" />}
                   <span>{c.label}</span>
                 </button>
               );

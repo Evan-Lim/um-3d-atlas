@@ -123,7 +123,7 @@ export function MapToolsDock({
   return (
     <div
       ref={wrapRef}
-      className={`map-tools-dock${hideOnMobileSheet ? ' is-mobile-sheet-open' : ''}`}
+      className={`map-tools-dock${hideOnMobileSheet ? ' is-mobile-sheet-open' : ''}${mapTypeOpen ? ' is-popover-open' : ''}`}
       aria-label="Map tools"
     >
       {mapTypeOpen && (
@@ -170,7 +170,7 @@ export function MapToolsDock({
       <div className="map-tools-bar" role="toolbar" aria-label="Map controls">
         <button
           type="button"
-          className={`map-tool-btn${mapTypeOpen || isNonStandardMap ? ' is-active' : ''}`}
+          className={`map-tool-btn map-tool-btn--green${mapTypeOpen || isNonStandardMap ? ' is-active' : ''}`}
           onClick={() => setMapTypeOpen((v) => !v)}
           aria-expanded={mapTypeOpen}
           aria-label={`Map type: ${activeMapMeta.label}`}
@@ -182,7 +182,7 @@ export function MapToolsDock({
 
         <button
           type="button"
-          className={`map-tool-btn${layersOpen ? ' is-active' : ''}`}
+          className={`map-tool-btn map-tool-btn--blue${layersOpen ? ' is-active' : ''}`}
           onClick={() => {
             setMapTypeOpen(false);
             onToggleLayers();
@@ -195,7 +195,7 @@ export function MapToolsDock({
 
         <button
           type="button"
-          className={`map-tool-btn${drawOpen ? ' is-active' : ''}`}
+          className={`map-tool-btn map-tool-btn--amber${drawOpen ? ' is-active' : ''}`}
           onClick={() => {
             setMapTypeOpen(false);
             onToggleDraw();
@@ -210,7 +210,7 @@ export function MapToolsDock({
 
         <button
           type="button"
-          className={`map-tool-btn${hasUserLocation ? ' is-accent' : ''}`}
+          className={`map-tool-btn map-tool-btn--blue${hasUserLocation ? ' is-accent' : ''}`}
           onClick={onLocate}
           disabled={locating}
           aria-label={locating ? 'Locating your position' : 'Find my location'}
@@ -221,7 +221,7 @@ export function MapToolsDock({
 
         <button
           type="button"
-          className={`map-tool-btn map-tool-btn--text${is3D ? ' is-active' : ''}`}
+          className={`map-tool-btn map-tool-btn--text map-tool-btn--green${is3D ? ' is-active' : ''}`}
           onClick={onToggle3D}
           aria-label={is3D ? 'Switch to 2D flat view' : 'Switch to 3D extruded view'}
           title={is3D ? '3D view (switch to 2D)' : '2D view (switch to 3D)'}
