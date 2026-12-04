@@ -15,6 +15,11 @@ import {
   buildFallbackAirQualityReport,
   classifyUsAqi,
 } from './airQualityUtils.ts';
+import {
+  classifyCommunityPlaceMarker,
+  getReportMarkerIconId,
+  UM_OVERVIEW_LANDMARK_PINS,
+} from './mapMarkerClassifier.ts';
 import { CampusRouter } from '../routing/pathfinder.ts';
 import { REPORT_CATEGORIES } from '../types/community.ts';
 import type { ElevationGridData, GraphData, SearchItem } from '../types/map.ts';
@@ -218,4 +223,45 @@ runTest('validates bundled verified UM everyday places catalog', () => {
   }
 });
 
-console.log('All community, Google Maps bridge, terrain, AQI, and scenic routing tests passed.');
+runTest('classifies zoom-gated category markers, park icons, unverified rings, and overview landmarks', () => {
+  const lake = classifyCommunityPlaceMarker({
+    name: 'Tasik Varsiti',
+    category: 'facility',
+    description: 'Lakeside park',
+    status: 'verified',
+  });
+  assert.equal(lake.visualCategory, 'park');
+  assert.equal(lake.importanceTier, 1);
+  assert.equal(lake.iconId, 'dot-park');
+
+  const cafe = classifyCommunityPlaceMarker({
+    name: 'He & She Coffee UM',
+    category: 'food',
+    description: 'Campus cafe',
+    status: 'verified',
+  });
+  assert.equal(cafe.visualCategory, 'food');
+  assert.equal(cafe.importanceTier, 2);
+  assert.equal(cafe.iconId, 'dot-food');
+
+  const unverifiedRoom = classifyCommunityPlaceMarker({
+    name: 'Hidden Lab B2',
+    category: 'room',
+    description: 'Basement lab',
+    status: 'unverified',
+  });
+  assert.equal(unverifiedRoom.importanceTier, 3);
+  assert.equal(unverifiedRoom.iconId, 'dot-room-unverified');
+
+  assert.equal(getReportMarkerIconId('shuttle_crowd'), 'report-shuttle');
+  assert.equal(getReportMarkerIconId('facility_status'), 'report-facility');
+  assert.equal(getReportMarkerIconId('path_access'), 'report-path');
+  assert.equal(getReportMarkerIconId('map_correction'), 'report-correction');
+
+  assert.ok(UM_OVERVIEW_LANDMARK_PINS.length >= 5);
+  for (const pin of UM_OVERVIEW_LANDMARK_PINS) {
+    assert.equal(isWithinUmCampusBounds(pin.lat, pin.lng), true, `${pin.name} must be inside UM`);
+  }
+});
+
+console.log('All community, Google Maps bridge, terrain, AQI, marker tier, and scenic routing tests passed.');

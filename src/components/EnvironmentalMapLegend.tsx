@@ -18,7 +18,7 @@ export function EnvironmentalMapLegend({
   hidden = false,
   onClose,
 }: EnvironmentalMapLegendProps) {
-  if (mode === 'none' || hidden) return null;
+  if (mode === 'none' || mode === 'satellite' || hidden) return null;
 
   const midElevationM = Math.round((minElevationM + maxElevationM) / 2);
 

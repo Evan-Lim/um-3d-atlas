@@ -72,7 +72,10 @@ export type IconName =
   | 'community'
   | 'upload'
   | 'shield'
-  | 'streetView';
+  | 'streetView'
+  | 'mapType'
+  | 'satellite'
+  | 'minus';
 
 const PATHS: Record<IconName, ReactNode> = {
   search: (
@@ -469,6 +472,23 @@ const PATHS: Record<IconName, ReactNode> = {
       <ellipse cx="12" cy="18.2" rx="7.5" ry="2.4" />
     </>
   ),
+  mapType: (
+    <>
+      <path d="M3.5 6.2 9 4l6 2.2 5.5-2.2v13.8L15 20l-6-2.2-5.5 2.2V6.2Z" />
+      <path d="M9 4v13.8M15 6.2V20" />
+    </>
+  ),
+  satellite: (
+    <>
+      <path d="m13 7 4 4" />
+      <path d="m9.5 10.5 4 4" />
+      <rect x="3.5" y="13.5" width="5.5" height="5.5" rx="1" transform="rotate(-45 6.25 16.25)" />
+      <rect x="14.5" y="3.5" width="5.5" height="5.5" rx="1" transform="rotate(-45 17.25 6.25)" />
+      <path d="M5.2 6.8a5.2 5.2 0 0 1 5.2-3.3" />
+      <path d="M4.2 10.2a8.2 8.2 0 0 1 8.2-6.2" />
+    </>
+  ),
+  minus: <path d="M5 12h14" />,
 };
 
 export interface IconProps {

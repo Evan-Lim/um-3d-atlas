@@ -179,7 +179,14 @@ export interface ParsedGoogleMapsPlace {
   note?: string;
 }
 
-export type EnvironmentalOverlayMode = 'none' | 'elevation' | 'topography' | 'air-quality';
+export type EnvironmentalOverlayMode =
+  | 'none'
+  | 'satellite'
+  | 'elevation'
+  | 'topography'
+  | 'air-quality';
+
+export type MapViewType = EnvironmentalOverlayMode;
 
 export type AqiCategory =
   | 'good'

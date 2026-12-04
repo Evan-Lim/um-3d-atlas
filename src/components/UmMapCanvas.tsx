@@ -19,7 +19,6 @@ import type {
   UserLocation,
 } from '../types/map';
 import {
-  COMMUNITY_PLACE_CATEGORY_META,
   REPORT_CATEGORIES,
   UM_BOUNDS,
   type CampusAirQualityReport,
@@ -27,6 +26,12 @@ import {
   type CommunityPlace,
   type EnvironmentalOverlayMode,
 } from '../types/community';
+import {
+  MARKER_CATEGORY_COLORS,
+  classifyCommunityPlaceMarker,
+  getReportMarkerIconId,
+  type MarkerVisualCategory,
+} from '../utils/mapMarkerClassifier';
 import { zoneAccent } from '../theme';
 import { extractTurnArrows, projectPointOntoPolyline } from '../utils/routeTools';
 import {
@@ -47,6 +52,7 @@ export interface UmContextBundle {
 
 export interface CameraCommand {
   seq: number;
+  action?: 'zoomIn' | 'zoomOut' | 'resetNorth';
   center?: [number, number];
   zoom?: number;
   pitch?: number;
@@ -107,6 +113,7 @@ interface UmMapCanvasProps {
   onPickCoordinate: (coord: [number, number], labelHint?: string) => void;
   onCommunityPickCoord?: (coord: [number, number], labelHint?: string) => void;
   onCenterChange?: (coord: [number, number]) => void;
+  onBearingChange?: (bearing: number) => void;
 }
 
 const UM_DEFAULT_CENTER: [number, number] = [101.6538, 3.1209];
@@ -189,69 +196,287 @@ function registerMapIcons(map: maplibregl.Map) {
     map.addImage(name, { width: px, height: px, data: imgData.data }, { pixelRatio: scale });
   };
 
-  // Bus stop badge (classic Google Maps blue bus glyph)
-  addBadge('icon-bus-stop', '#1a73e8', '#ffffff', 24, (ctx, s) => {
+  // Bus stop badge (compact refined blue bus glyph)
+  addBadge('icon-bus-stop', '#1a73e8', '#ffffff', 20, (ctx, s) => {
     const cx = s / 2;
     const cy = s / 2;
     ctx.beginPath();
-    ctx.roundRect(cx - 4.4, cy - 5.2, 8.8, 9.2, 2);
+    ctx.roundRect(cx - 3.6, cy - 4.3, 7.2, 7.6, 1.6);
     ctx.fill();
     ctx.fillStyle = '#1a73e8';
     ctx.beginPath();
-    ctx.roundRect(cx - 3.2, cy - 3.6, 6.4, 3.6, 0.8);
+    ctx.roundRect(cx - 2.6, cy - 3.0, 5.2, 2.9, 0.7);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(cx - 2.3, cy + 2.1, 0.9, 0, Math.PI * 2);
-    ctx.arc(cx + 2.3, cy + 2.1, 0.9, 0, Math.PI * 2);
+    ctx.arc(cx - 1.9, cy + 1.7, 0.75, 0, Math.PI * 2);
+    ctx.arc(cx + 1.9, cy + 1.7, 0.75, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(cx - 3.6, cy + 3.8, 1.8, 1.4);
-    ctx.fillRect(cx + 1.8, cy + 3.8, 1.8, 1.4);
+    ctx.fillRect(cx - 3.0, cy + 3.1, 1.5, 1.2);
+    ctx.fillRect(cx + 1.5, cy + 3.1, 1.5, 1.2);
   });
 
-  // Rail station badge (classic transit green MRT/LRT train icon)
-  addBadge('icon-rail-station', '#137333', '#ffffff', 28, (ctx, s) => {
+  // Rail station badge (transit green MRT/LRT train icon)
+  addBadge('icon-rail-station', '#137333', '#ffffff', 24, (ctx, s) => {
     const cx = s / 2;
     const cy = s / 2;
     ctx.beginPath();
-    ctx.roundRect(cx - 4.8, cy - 6.2, 9.6, 10.4, 2.8);
+    ctx.roundRect(cx - 4.1, cy - 5.3, 8.2, 8.8, 2.2);
     ctx.fill();
     ctx.fillStyle = '#137333';
     ctx.beginPath();
-    ctx.roundRect(cx - 3.4, cy - 4.4, 6.8, 4.2, 1);
+    ctx.roundRect(cx - 2.9, cy - 3.7, 5.8, 3.5, 0.8);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(cx - 2.2, cy + 2.0, 0.95, 0, Math.PI * 2);
-    ctx.arc(cx + 2.2, cy + 2.0, 0.95, 0, Math.PI * 2);
+    ctx.arc(cx - 1.9, cy + 1.7, 0.82, 0, Math.PI * 2);
+    ctx.arc(cx + 1.9, cy + 1.7, 0.82, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.25;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(cx - 3.2, cy + 4.4);
-    ctx.lineTo(cx - 4.8, cy + 6.4);
-    ctx.moveTo(cx + 3.2, cy + 4.4);
-    ctx.lineTo(cx + 4.8, cy + 6.4);
+    ctx.moveTo(cx - 2.7, cy + 3.7);
+    ctx.lineTo(cx - 4.1, cy + 5.4);
+    ctx.moveTo(cx + 2.7, cy + 3.7);
+    ctx.lineTo(cx + 4.1, cy + 5.4);
     ctx.stroke();
   });
 
   // Campus gate badge (neutral charcoal slate)
-  addBadge('icon-gate', '#5f6368', '#ffffff', 22, (ctx, s) => {
+  addBadge('icon-gate', '#5f6368', '#ffffff', 20, (ctx, s) => {
     const cx = s / 2;
     const cy = s / 2;
-    ctx.lineWidth = 1.7;
+    ctx.lineWidth = 1.55;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(cx - 4.2, cy + 3.8);
-    ctx.lineTo(cx - 4.2, cy - 1.2);
-    ctx.arc(cx, cy - 1.2, 4.2, Math.PI, 0, false);
-    ctx.lineTo(cx + 4.2, cy + 3.8);
+    ctx.moveTo(cx - 3.6, cy + 3.3);
+    ctx.lineTo(cx - 3.6, cy - 1.0);
+    ctx.arc(cx, cy - 1.0, 3.6, Math.PI, 0, false);
+    ctx.lineTo(cx + 3.6, cy + 3.3);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(cx - 5.2, cy - 3.8);
-    ctx.lineTo(cx + 5.2, cy - 3.8);
+    ctx.moveTo(cx - 4.5, cy - 3.2);
+    ctx.lineTo(cx + 4.5, cy - 3.2);
     ctx.stroke();
+  });
+
+  // Compact circular category dots (~17px logical diameter — noticeably smaller & subtler than Google Maps pins)
+  const addCompactDot = (
+    name: string,
+    bg: string,
+    ring: string,
+    drawGlyph: (ctx: CanvasRenderingContext2D, cx: number, cy: number) => void,
+    dashedRing = false,
+  ) => {
+    if (map.hasImage(name)) return;
+    const size = 18;
+    const scale = 2;
+    const px = size * scale;
+    const canvas = document.createElement('canvas');
+    canvas.width = px;
+    canvas.height = px;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.scale(scale, scale);
+    const cx = size / 2;
+    const cy = size / 2;
+    const r = 7.1;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(15, 23, 42, 0.24)';
+    ctx.shadowBlur = 2.6;
+    ctx.shadowOffsetY = 0.9;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = bg;
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.lineWidth = dashedRing ? 1.7 : 1.35;
+    ctx.strokeStyle = ring;
+    if (dashedRing) ctx.setLineDash([2.4, 1.4]);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.15;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    drawGlyph(ctx, cx, cy);
+    ctx.restore();
+
+    const imgData = ctx.getImageData(0, 0, px, px);
+    map.addImage(name, { width: px, height: px, data: imgData.data }, { pixelRatio: scale });
+  };
+
+  const CATEGORY_GLYPHS: Record<
+    MarkerVisualCategory,
+    (ctx: CanvasRenderingContext2D, cx: number, cy: number) => void
+  > = {
+    // Mini coffee cup
+    food: (ctx, cx, cy) => {
+      ctx.beginPath();
+      ctx.roundRect(cx - 3.1, cy - 1.5, 4.9, 4.1, [0.4, 0.4, 1.6, 1.6]);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx + 1.9, cy + 0.3, 1.25, -Math.PI / 2, Math.PI / 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - 3.3, cy + 3.4);
+      ctx.lineTo(cx + 2.5, cy + 3.4);
+      ctx.stroke();
+    },
+    // Mini tree / park glyph
+    park: (ctx, cx, cy) => {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 3.8);
+      ctx.lineTo(cx + 3.2, cy + 1.3);
+      ctx.lineTo(cx - 3.2, cy + 1.3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + 1.2);
+      ctx.lineTo(cx, cy + 3.8);
+      ctx.stroke();
+    },
+    // Mini open book
+    study: (ctx, cx, cy) => {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 2.3);
+      ctx.lineTo(cx - 3.3, cy - 2.8);
+      ctx.lineTo(cx - 3.3, cy + 2.2);
+      ctx.lineTo(cx, cy + 2.8);
+      ctx.lineTo(cx + 3.3, cy + 2.2);
+      ctx.lineTo(cx + 3.3, cy - 2.8);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 2.3);
+      ctx.lineTo(cx, cy + 2.8);
+      ctx.stroke();
+    },
+    // Mini crescent moon
+    surau: (ctx, cx, cy) => {
+      ctx.beginPath();
+      ctx.arc(cx - 0.2, cy, 3.1, 0.55, Math.PI * 2 - 0.55, false);
+      ctx.arc(cx + 1.2, cy - 0.3, 2.35, Math.PI * 2 - 0.72, 0.72, true);
+      ctx.closePath();
+      ctx.fill();
+    },
+    // Mini services wrench/cross
+    services: (ctx, cx, cy) => {
+      ctx.beginPath();
+      ctx.moveTo(cx - 2.5, cy - 2.5);
+      ctx.lineTo(cx + 2.5, cy + 2.5);
+      ctx.moveTo(cx + 2.5, cy - 2.5);
+      ctx.lineTo(cx - 2.5, cy + 2.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    },
+    // Crisp mini P
+    parking: (ctx, cx, cy) => {
+      ctx.font = '700 8.5px Inter, Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('P', cx + 0.2, cy + 0.5);
+    },
+    // Mini landmark building / star roof
+    facility: (ctx, cx, cy) => {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 3.5);
+      ctx.lineTo(cx + 3.3, cy - 0.9);
+      ctx.lineTo(cx + 2.4, cy - 0.9);
+      ctx.lineTo(cx + 2.4, cy + 3.1);
+      ctx.lineTo(cx - 2.4, cy + 3.1);
+      ctx.lineTo(cx - 2.4, cy - 0.9);
+      ctx.lineTo(cx - 3.3, cy - 0.9);
+      ctx.closePath();
+      ctx.fill();
+    },
+    // Mini doorway
+    room: (ctx, cx, cy) => {
+      ctx.beginPath();
+      ctx.roundRect(cx - 2.5, cy - 3.2, 5.0, 6.4, 0.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + 1.1, cy + 0.2, 0.7, 0, Math.PI * 2);
+      ctx.fill();
+    },
+    // Clean centered white dot
+    other: (ctx, cx, cy) => {
+      ctx.beginPath();
+      ctx.arc(cx, cy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    },
+  };
+
+  (Object.keys(CATEGORY_GLYPHS) as MarkerVisualCategory[]).forEach((cat) => {
+    const color = MARKER_CATEGORY_COLORS[cat];
+    addCompactDot(`dot-${cat}`, color, '#ffffff', CATEGORY_GLYPHS[cat], false);
+    addCompactDot(`dot-${cat}-unverified`, color, '#f59e0b', CATEGORY_GLYPHS[cat], true);
+  });
+
+  // Compact live report alert badges (20px)
+  const addReportBadge = (
+    name: string,
+    bg: string,
+    drawGlyph: (ctx: CanvasRenderingContext2D, cx: number, cy: number) => void,
+  ) => {
+    addBadge(name, bg, '#ffffff', 20, (ctx, s) => {
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      drawGlyph(ctx, s / 2, s / 2);
+    });
+  };
+
+  addReportBadge('report-shuttle', REPORT_CATEGORIES.shuttle_crowd.color, (ctx, cx, cy) => {
+    ctx.beginPath();
+    ctx.roundRect(cx - 3.4, cy - 3.6, 6.8, 6.4, 1.3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx - 3.2, cy - 0.6);
+    ctx.lineTo(cx + 3.2, cy - 0.6);
+    ctx.stroke();
+  });
+  addReportBadge('report-facility', REPORT_CATEGORIES.facility_status.color, (ctx, cx, cy) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 3.8);
+    ctx.lineTo(cx, cy + 0.8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy + 3.1, 0.9, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  addReportBadge('report-path', REPORT_CATEGORIES.path_access.color, (ctx, cx, cy) => {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 4.0);
+    ctx.lineTo(cx + 3.9, cy + 3.0);
+    ctx.lineTo(cx - 3.9, cy + 3.0);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 1.2);
+    ctx.lineTo(cx, cy + 0.9);
+    ctx.stroke();
+  });
+  addReportBadge('report-correction', REPORT_CATEGORIES.map_correction.color, (ctx, cx, cy) => {
+    ctx.beginPath();
+    ctx.moveTo(cx - 2.6, cy + 2.8);
+    ctx.lineTo(cx + 2.5, cy - 2.3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx - 2.7, cy + 2.9, 0.9, 0, Math.PI * 2);
+    ctx.fill();
   });
 
   // Directional chevron arrow rendered along active navigation route lines
@@ -573,24 +798,30 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       type: 'FeatureCollection',
       features: communityPlaces
         .filter((p) => p.status !== 'rejected')
-        .map((p) => ({
-          type: 'Feature',
-          properties: {
-            id: p.id,
-            name: p.name,
-            category: p.category,
-            categoryLabel: COMMUNITY_PLACE_CATEGORY_META[p.category]?.label ?? 'UM Place',
-            color: COMMUNITY_PLACE_CATEGORY_META[p.category]?.color ?? '#5f6368',
-            status: p.status,
-            isUnverified: p.status === 'unverified',
-            isCatalogSeed: Boolean(p.isCatalogSeed),
-            floorNote: p.floorNote || '',
-          },
-          geometry: {
-            type: 'Point',
-            coordinates: [p.lng, p.lat],
-          },
-        })),
+        .map((p) => {
+          const classified = classifyCommunityPlaceMarker(p);
+          return {
+            type: 'Feature',
+            properties: {
+              id: p.id,
+              name: p.name,
+              category: p.category,
+              visualCategory: classified.visualCategory,
+              categoryLabel: classified.categoryLabel,
+              iconId: classified.iconId,
+              color: classified.color,
+              importanceTier: classified.importanceTier,
+              status: p.status,
+              isUnverified: p.status === 'unverified',
+              isCatalogSeed: Boolean(p.isCatalogSeed),
+              floorNote: p.floorNote || '',
+            },
+            geometry: {
+              type: 'Point',
+              coordinates: [p.lng, p.lat],
+            },
+          };
+        }),
     };
   }, [communityPlaces]);
 
@@ -604,6 +835,7 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
           title: r.title,
           category: r.category,
           categoryLabel: REPORT_CATEGORIES[r.category]?.shortLabel ?? 'Report',
+          iconId: getReportMarkerIconId(r.category),
           color: REPORT_CATEGORIES[r.category]?.color ?? '#d97706',
           severity: r.severity,
           isUrgent: r.severity === 'urgent',
@@ -662,15 +894,16 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
     const useXray = hasRooms && cur.xrayEnabled;
     const routeFocusActive = Boolean((cur.route && cur.route.segments.length > 0) || cur.liveNavActive);
     const activeBusCodes = routeFocusActive && cur.route?.mode === 'bus' ? cur.route.busRoutesUsed : [];
+    const isSatellite = (cur.envOverlay ?? 'none') === 'satellite';
 
-    // Ground & outer mask (Classic Google Maps warm neutral & dark slate)
+    // Ground & outer mask (soften synthetic ground fills in Satellite mode so aerial imagery shines through)
     if (map.getLayer('um-outer-mask')) {
-      map.setPaintProperty('um-outer-mask', 'fill-color', dark ? '#171b22' : '#e8eaed');
-      map.setPaintProperty('um-outer-mask', 'fill-opacity', dark ? 0.5 : 0.34);
+      map.setPaintProperty('um-outer-mask', 'fill-color', isSatellite ? '#0b111c' : dark ? '#171b22' : '#e8eaed');
+      map.setPaintProperty('um-outer-mask', 'fill-opacity', isSatellite ? 0.34 : dark ? 0.5 : 0.34);
     }
     if (map.getLayer('um-campus-ground')) {
       map.setPaintProperty('um-campus-ground', 'fill-color', dark ? '#1f242c' : '#f5f5f3');
-      map.setPaintProperty('um-campus-ground', 'fill-opacity', dark ? 0.72 : 0.42);
+      map.setPaintProperty('um-campus-ground', 'fill-opacity', isSatellite ? 0 : dark ? 0.72 : 0.42);
     }
 
     // Parks & water (clean Polygon lakes + LineString streams)
@@ -682,38 +915,40 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
           ? ['match', ['get', 'kind'], 'pitch', '#1e3b2d', 'track', '#352b22', '#1d3328']
           : ['match', ['get', 'kind'], 'pitch', '#bfe2bf', 'track', '#f0dfd1', '#cde8cc'],
       );
-      map.setPaintProperty('um-parks-fill', 'fill-opacity', dark ? 0.86 : 0.78);
+      map.setPaintProperty('um-parks-fill', 'fill-opacity', isSatellite ? 0.08 : dark ? 0.86 : 0.78);
     }
     if (map.getLayer('um-water-fill')) {
       map.setPaintProperty('um-water-fill', 'fill-color', dark ? '#17324d' : '#aadaff');
       map.setPaintProperty('um-water-fill', 'fill-outline-color', dark ? '#204569' : '#8bc4f9');
+      map.setPaintProperty('um-water-fill', 'fill-opacity', isSatellite ? 0.22 : 0.95);
     }
     if (map.getLayer('um-water-stream')) {
       map.setPaintProperty('um-water-stream', 'line-color', dark ? '#22486e' : '#99cef8');
+      map.setPaintProperty('um-water-stream', 'line-opacity', isSatellite ? 0.45 : 0.92);
     }
 
-    // Faculty / college / institute / medical color overlays (fade cleanly during navigation focus)
+    // Faculty / college / institute / medical color overlays (fade cleanly during navigation focus or satellite)
     if (map.getLayer('um-faculties-fill')) {
-      map.setPaintProperty('um-faculties-fill', 'fill-color', dark ? ZONE_ACCENT_EXPR : ZONE_FILL_EXPR);
+      map.setPaintProperty('um-faculties-fill', 'fill-color', dark || isSatellite ? ZONE_ACCENT_EXPR : ZONE_FILL_EXPR);
       map.setPaintProperty(
         'um-faculties-fill',
         'fill-opacity',
-        routeFocusActive ? (dark ? 0.07 : 0.14) : dark ? 0.18 : 0.4,
+        isSatellite ? 0.14 : routeFocusActive ? (dark ? 0.07 : 0.14) : dark ? 0.18 : 0.4,
       );
     }
     if (map.getLayer('um-faculties-outline-casing')) {
-      map.setPaintProperty('um-faculties-outline-casing', 'line-color', dark ? '#1a1f28' : '#ffffff');
+      map.setPaintProperty('um-faculties-outline-casing', 'line-color', dark || isSatellite ? '#101622' : '#ffffff');
       map.setPaintProperty(
         'um-faculties-outline-casing',
         'line-opacity',
-        routeFocusActive ? 0.15 : dark ? 0.42 : 0.55,
+        routeFocusActive ? 0.15 : isSatellite ? 0.48 : dark ? 0.42 : 0.55,
       );
     }
     if (map.getLayer('um-faculties-outline')) {
       map.setPaintProperty(
         'um-faculties-outline',
         'line-opacity',
-        routeFocusActive ? 0.22 : dark ? 0.58 : 0.68,
+        routeFocusActive ? 0.22 : isSatellite ? 0.72 : dark ? 0.58 : 0.68,
       );
     }
     if (map.getLayer('um-faculties-selected-fill')) {
@@ -721,8 +956,8 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         'um-faculties-selected-fill',
         ['==', ['get', 'id'], routeFocusActive ? '__none__' : cur.activeFaculty?.id ?? '__none__'],
       );
-      map.setPaintProperty('um-faculties-selected-fill', 'fill-color', dark ? ZONE_ACCENT_EXPR : ZONE_FILL_EXPR);
-      map.setPaintProperty('um-faculties-selected-fill', 'fill-opacity', dark ? 0.3 : 0.72);
+      map.setPaintProperty('um-faculties-selected-fill', 'fill-color', dark || isSatellite ? ZONE_ACCENT_EXPR : ZONE_FILL_EXPR);
+      map.setPaintProperty('um-faculties-selected-fill', 'fill-opacity', isSatellite ? 0.28 : dark ? 0.3 : 0.72);
     }
     if (map.getLayer('um-faculties-selected')) {
       map.setFilter(
@@ -733,10 +968,10 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
 
     // Roads, footpaths & shortcuts (fade competing footpaths when navigating)
     if (map.getLayer('um-roads-casing')) {
-      map.setPaintProperty('um-roads-casing', 'line-color', dark ? '#181d26' : '#dadce0');
+      map.setPaintProperty('um-roads-casing', 'line-color', isSatellite ? 'rgba(15, 23, 42, 0.55)' : dark ? '#181d26' : '#dadce0');
     }
     if (map.getLayer('um-roads-line')) {
-      map.setPaintProperty('um-roads-line', 'line-color', dark ? '#2f3642' : '#ffffff');
+      map.setPaintProperty('um-roads-line', 'line-color', isSatellite ? 'rgba(255, 255, 255, 0.55)' : dark ? '#2f3642' : '#ffffff');
     }
     if (map.getLayer('um-footways-line')) {
       map.setPaintProperty('um-footways-line', 'line-color', dark ? '#64748b' : '#8091a5');
@@ -883,8 +1118,12 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
                 baseDefault,
               ],
       );
-      // Keep surrounding buildings solid opaque so neighboring extrusions never WebGL bleed-through during cutaway orbit
-      map.setPaintProperty('um-buildings-3d', 'fill-extrusion-opacity', routeFocusActive ? 0.92 : 0.96);
+      // Keep surrounding buildings solid opaque in vector mode; softly translucent over Satellite roofs
+      map.setPaintProperty(
+        'um-buildings-3d',
+        'fill-extrusion-opacity',
+        isSatellite ? 0.58 : routeFocusActive ? 0.92 : 0.96,
+      );
     }
 
     if (map.getLayer('um-canopies-3d')) {
@@ -993,59 +1232,60 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       map.setPaintProperty('um-route-line', 'line-width', routeFocusActive ? 6.4 : 5.4);
     }
 
-    // Labels theme contrast (clean Google Maps neutral ink)
+    // Labels theme contrast (high-contrast white text + dark halo over Dark & Satellite)
+    const lightLabels = dark || isSatellite;
     if (map.getLayer('um-faculties-label')) {
-      map.setPaintProperty('um-faculties-label', 'text-color', dark ? '#e8eaed' : '#3c4043');
+      map.setPaintProperty('um-faculties-label', 'text-color', lightLabels ? '#f1f5f9' : '#3c4043');
       map.setPaintProperty(
         'um-faculties-label',
         'text-halo-color',
-        dark ? 'rgba(24, 29, 38, 0.92)' : 'rgba(255, 255, 255, 0.96)',
+        lightLabels ? 'rgba(12, 18, 28, 0.92)' : 'rgba(255, 255, 255, 0.96)',
       );
       map.setPaintProperty('um-faculties-label', 'text-opacity', routeFocusActive ? 0.65 : 1);
     }
     if (map.getLayer('um-buildings-label')) {
-      map.setPaintProperty('um-buildings-label', 'text-color', dark ? '#bdc1c6' : '#4a4e54');
+      map.setPaintProperty('um-buildings-label', 'text-color', lightLabels ? '#e2e8f0' : '#4a4e54');
       map.setPaintProperty(
         'um-buildings-label',
         'text-halo-color',
-        dark ? 'rgba(24, 29, 38, 0.9)' : 'rgba(255, 255, 255, 0.95)',
+        lightLabels ? 'rgba(12, 18, 28, 0.92)' : 'rgba(255, 255, 255, 0.95)',
       );
     }
     if (map.getLayer('um-pois-label')) {
       map.setPaintProperty(
         'um-pois-label',
         'text-color',
-        dark
-          ? ['match', ['get', 'kind'], 'rail_station', '#81c995', 'bus_stop', '#8ab4f8', '#bdc1c6']
+        lightLabels
+          ? ['match', ['get', 'kind'], 'rail_station', '#86efac', 'bus_stop', '#93c5fd', '#e2e8f0']
           : ['match', ['get', 'kind'], 'rail_station', '#137333', 'bus_stop', '#1a73e8', '#5f6368'],
       );
       map.setPaintProperty(
         'um-pois-label',
         'text-halo-color',
-        dark ? 'rgba(24, 29, 38, 0.94)' : 'rgba(255, 255, 255, 0.96)',
+        lightLabels ? 'rgba(12, 18, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)',
       );
     }
     if (map.getLayer('um-rooms-label')) {
-      map.setPaintProperty('um-rooms-label', 'text-color', dark ? '#e8eaed' : '#202124');
+      map.setPaintProperty('um-rooms-label', 'text-color', lightLabels ? '#f1f5f9' : '#202124');
       map.setPaintProperty(
         'um-rooms-label',
         'text-halo-color',
-        dark ? 'rgba(24, 29, 38, 0.94)' : 'rgba(255, 255, 255, 0.96)',
+        lightLabels ? 'rgba(12, 18, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)',
       );
     }
     if (map.getLayer('um-carto-mark-label')) {
       map.setPaintProperty(
         'um-carto-mark-label',
         'text-color',
-        dark ? 'rgba(196, 208, 226, 0.28)' : 'rgba(60, 72, 92, 0.26)',
+        lightLabels ? 'rgba(226, 232, 240, 0.34)' : 'rgba(60, 72, 92, 0.26)',
       );
       map.setPaintProperty(
         'um-carto-mark-label',
         'text-halo-color',
-        dark ? 'rgba(20, 25, 34, 0.45)' : 'rgba(255, 255, 255, 0.55)',
+        lightLabels ? 'rgba(12, 18, 28, 0.55)' : 'rgba(255, 255, 255, 0.55)',
       );
     }
-    webglWatermarkRef.current?.setDarkMode(dark);
+    webglWatermarkRef.current?.setDarkMode(lightLabels);
 
     // Layer visibility toggles
     const setVis = (ids: string[], on: boolean) => {
@@ -1055,6 +1295,7 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         }
       }
     };
+    setVis(['um-satellite-layer'], isSatellite);
     setVis(['um-boundary-line', 'um-boundary-glow', 'um-outer-mask'], cur.visibility.boundary);
     setVis(
       ['um-faculties-fill', 'um-faculties-outline-casing', 'um-faculties-outline', 'um-faculties-selected-fill', 'um-faculties-selected'],
@@ -1079,35 +1320,39 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       ],
       cur.visibility.buildings3d,
     );
-    setVis(['um-pois-icon'], cur.visibility.pois);
+    setVis(['um-pois-icon', 'um-pois-bus-icon'], cur.visibility.pois);
     setVis(['um-faculties-label', 'um-buildings-label', 'um-pois-label', 'um-rooms-label'], cur.visibility.labels);
 
-    // Community places & active campus reports layers
-    setVis(['um-community-places-circle'], cur.visibility.communityPlaces);
+    // Zoom-gated compact circular community places & active campus reports layers
+    setVis(
+      ['um-community-places-t1', 'um-community-places-t2', 'um-community-places-t3'],
+      cur.visibility.communityPlaces,
+    );
     setVis(['um-community-places-label'], cur.visibility.communityPlaces && cur.visibility.labels);
-    setVis(['um-campus-reports-halo', 'um-campus-reports-circle'], cur.visibility.campusReports);
+    setVis(['um-campus-reports-halo', 'um-campus-reports-icon'], cur.visibility.campusReports);
     setVis(['um-campus-reports-label'], cur.visibility.campusReports && cur.visibility.labels);
 
     if (map.getLayer('um-community-places-label')) {
-      map.setPaintProperty('um-community-places-label', 'text-color', dark ? '#e2e8f0' : '#334155');
+      map.setPaintProperty('um-community-places-label', 'text-color', lightLabels ? '#f1f5f9' : '#334155');
       map.setPaintProperty(
         'um-community-places-label',
         'text-halo-color',
-        dark ? 'rgba(20, 25, 34, 0.94)' : 'rgba(255, 255, 255, 0.96)',
+        lightLabels ? 'rgba(12, 18, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)',
       );
     }
     if (map.getLayer('um-campus-reports-label')) {
-      map.setPaintProperty('um-campus-reports-label', 'text-color', dark ? '#fde68a' : '#7c2d12');
+      map.setPaintProperty('um-campus-reports-label', 'text-color', lightLabels ? '#fde68a' : '#7c2d12');
       map.setPaintProperty(
         'um-campus-reports-label',
         'text-halo-color',
-        dark ? 'rgba(20, 25, 34, 0.94)' : 'rgba(255, 255, 255, 0.96)',
+        lightLabels ? 'rgba(12, 18, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)',
       );
     }
 
     // Environmental overlay visibility & contour contrast
     const envMode = cur.envOverlay ?? 'none';
-    setVis(['um-env-raster-layer'], envMode !== 'none');
+    const hasRasterEnv = envMode === 'elevation' || envMode === 'topography' || envMode === 'air-quality';
+    setVis(['um-env-raster-layer'], hasRasterEnv);
     setVis(
       ['um-topo-contours-minor', 'um-topo-contours-major', 'um-topo-contours-label'],
       envMode === 'topography',
@@ -1161,8 +1406,17 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
     if (latestRef.current.mapCanvasRef) {
       latestRef.current.mapCanvasRef.current = map.getCanvas();
     }
-    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 110, unit: 'metric' }), 'bottom-left');
+
+    let lastEmittedBearing = Math.round(map.getBearing());
+    latestRef.current.onBearingChange?.(lastEmittedBearing);
+    map.on('rotate', () => {
+      const next = Math.round(map.getBearing());
+      if (next !== lastEmittedBearing) {
+        lastEmittedBearing = next;
+        latestRef.current.onBearingChange?.(next);
+      }
+    });
 
     const hoverPopup = new maplibregl.Popup({
       closeButton: false,
@@ -1254,6 +1508,28 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
           [UM_BOUNDS.maxLng, UM_BOUNDS.minLat],
           [UM_BOUNDS.minLng, UM_BOUNDS.minLat],
         ],
+      });
+
+      // Free Esri World Imagery satellite tiles (toggled via dedicated Map Type switcher)
+      map.addSource('um-satellite-tiles', {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        ],
+        tileSize: 256,
+        maxzoom: 19,
+      });
+
+      // 0. Satellite raster basemap (sits cleanly beneath campus roads, 3D buildings & labels)
+      map.addLayer({
+        id: 'um-satellite-layer',
+        type: 'raster',
+        source: 'um-satellite-tiles',
+        layout: { visibility: 'none' },
+        paint: {
+          'raster-opacity': 1,
+          'raster-fade-duration': 220,
+        },
       });
 
       // 1. Outer campus dimming mask & campus interior ground
@@ -1921,44 +2197,51 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         },
       });
 
-      // 11. Prominent Bus Stop, Rail Station & Campus Gate Map Badges
+      // 11a. Overview Transit Hubs & Main Campus Gates (visible from zoomed-out overview)
       map.addLayer({
         id: 'um-pois-icon',
         type: 'symbol',
         source: 'um-pois',
         minzoom: 13.4,
+        filter: ['in', ['get', 'kind'], ['literal', ['rail_station', 'gate']]],
         layout: {
           'icon-image': [
             'match',
             ['get', 'kind'],
             'rail_station',
             'icon-rail-station',
-            'gate',
             'icon-gate',
-            'icon-bus-stop',
           ],
           'icon-size': [
             'interpolate',
             ['linear'],
             ['zoom'],
             13.6,
-            ['match', ['get', 'kind'], 'rail_station', 0.85, 0.56],
-            15.2,
-            ['match', ['get', 'kind'], 'rail_station', 0.96, 0.78],
+            ['match', ['get', 'kind'], 'rail_station', 0.84, 0.72],
+            15.6,
+            ['match', ['get', 'kind'], 'rail_station', 0.94, 0.84],
             17.5,
-            ['match', ['get', 'kind'], 'rail_station', 1.08, 0.98],
+            ['match', ['get', 'kind'], 'rail_station', 1.04, 0.96],
           ],
+          'icon-padding': 5,
+          'icon-allow-overlap': false,
+          'symbol-sort-key': ['match', ['get', 'kind'], 'rail_station', 1, 2],
+        },
+      });
+
+      // 11b. Campus Shuttle Bus Stops (revealed at mid-zoom so overview stays serene)
+      map.addLayer({
+        id: 'um-pois-bus-icon',
+        type: 'symbol',
+        source: 'um-pois',
+        minzoom: 15.5,
+        filter: ['==', ['get', 'kind'], 'bus_stop'],
+        layout: {
+          'icon-image': 'icon-bus-stop',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 15.5, 0.76, 17.5, 0.96],
           'icon-padding': 4,
           'icon-allow-overlap': false,
-          'symbol-sort-key': [
-            'match',
-            ['get', 'kind'],
-            'rail_station',
-            1,
-            'gate',
-            2,
-            3,
-          ],
+          'symbol-sort-key': 4,
         },
       });
 
@@ -2093,28 +2376,52 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         },
       });
 
-      // 12b. Community UM Places (Verified solid pins + Unverified amber-ring pins)
+      // 12b. Zoom-Gated Compact Circular Category Place Markers (~15-18px)
+      // Tier 1: Flagship UM landmarks visible from campus overview zoom
       map.addLayer({
-        id: 'um-community-places-circle',
-        type: 'circle',
+        id: 'um-community-places-t1',
+        type: 'symbol',
         source: 'um-community-places',
-        minzoom: 14.2,
-        paint: {
-          'circle-radius': [
-            'interpolate',
-            ['linear'],
-            ['zoom'],
-            14.2,
-            ['case', ['==', ['get', 'isUnverified'], true], 4.5, 4.0],
-            16.5,
-            ['case', ['==', ['get', 'isUnverified'], true], 6.4, 5.8],
-            18.5,
-            7.4,
-          ],
-          'circle-color': ['coalesce', ['get', 'color'], '#5f6368'],
-          'circle-opacity': ['case', ['==', ['get', 'isUnverified'], true], 0.65, 0.95],
-          'circle-stroke-width': ['case', ['==', ['get', 'isUnverified'], true], 2.4, 1.8],
-          'circle-stroke-color': ['case', ['==', ['get', 'isUnverified'], true], '#f59e0b', '#ffffff'],
+        minzoom: 13.4,
+        filter: ['==', ['get', 'importanceTier'], 1],
+        layout: {
+          'icon-image': ['coalesce', ['get', 'iconId'], 'dot-other'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 13.5, 0.82, 16.0, 0.95, 18.2, 1.06],
+          'icon-padding': 6,
+          'icon-allow-overlap': false,
+          'symbol-sort-key': 1,
+        },
+      });
+
+      // Tier 2: Notable cafes, libraries, parks & facilities revealed at mid-zoom
+      map.addLayer({
+        id: 'um-community-places-t2',
+        type: 'symbol',
+        source: 'um-community-places',
+        minzoom: 15.5,
+        filter: ['==', ['get', 'importanceTier'], 2],
+        layout: {
+          'icon-image': ['coalesce', ['get', 'iconId'], 'dot-other'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 15.5, 0.78, 17.2, 0.92, 18.5, 1.02],
+          'icon-padding': 5,
+          'icon-allow-overlap': false,
+          'symbol-sort-key': 2,
+        },
+      });
+
+      // Tier 3: All remaining everyday UM spots & unverified pins revealed close-up
+      map.addLayer({
+        id: 'um-community-places-t3',
+        type: 'symbol',
+        source: 'um-community-places',
+        minzoom: 16.4,
+        filter: ['==', ['get', 'importanceTier'], 3],
+        layout: {
+          'icon-image': ['coalesce', ['get', 'iconId'], 'dot-other'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 16.4, 0.76, 17.8, 0.88, 19.0, 0.98],
+          'icon-padding': 4,
+          'icon-allow-overlap': false,
+          'symbol-sort-key': 3,
         },
       });
 
@@ -2122,7 +2429,7 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         id: 'um-community-places-label',
         type: 'symbol',
         source: 'um-community-places',
-        minzoom: 16.0,
+        minzoom: 16.2,
         layout: {
           'text-field': [
             'case',
@@ -2130,13 +2437,14 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
             ['concat', ['get', 'name'], ' (?)'],
             ['get', 'name'],
           ],
-          'text-size': 10,
+          'text-size': 9.6,
           'text-offset': [0, 1.15],
           'text-anchor': 'top',
-          'text-max-width': 11,
-          'text-padding': 8,
+          'text-max-width': 10,
+          'text-padding': 7,
           'text-font': ['Noto Sans Regular'],
           'text-allow-overlap': false,
+          'symbol-sort-key': ['coalesce', ['get', 'importanceTier'], 3],
         },
         paint: {
           'text-color': '#334155',
@@ -2145,28 +2453,30 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         },
       });
 
-      // 12c. Live Crowdsourced Campus Reports
+      // 12c. Live Crowdsourced Campus Reports (always visible from overview zoom)
       map.addLayer({
         id: 'um-campus-reports-halo',
         type: 'circle',
         source: 'um-campus-reports',
         filter: ['==', ['get', 'isUrgent'], true],
         paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 11, 17, 16],
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 11, 17, 15],
           'circle-color': ['coalesce', ['get', 'color'], '#d97706'],
           'circle-opacity': 0.24,
         },
       });
 
       map.addLayer({
-        id: 'um-campus-reports-circle',
-        type: 'circle',
+        id: 'um-campus-reports-icon',
+        type: 'symbol',
         source: 'um-campus-reports',
-        paint: {
-          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 6.2, 16.5, 8.2, 18.5, 9.6],
-          'circle-color': ['coalesce', ['get', 'color'], '#d97706'],
-          'circle-stroke-width': 2.4,
-          'circle-stroke-color': '#ffffff',
+        minzoom: 13.2,
+        layout: {
+          'icon-image': ['coalesce', ['get', 'iconId'], 'report-path'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 13.5, 0.84, 16.5, 0.96, 18.5, 1.06],
+          'icon-padding': 2,
+          'icon-allow-overlap': true,
+          'symbol-sort-key': 0,
         },
       });
 
@@ -2174,13 +2484,13 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         id: 'um-campus-reports-label',
         type: 'symbol',
         source: 'um-campus-reports',
-        minzoom: 14.8,
+        minzoom: 15.0,
         layout: {
           'text-field': ['get', 'title'],
-          'text-size': 10.2,
+          'text-size': 9.8,
           'text-offset': [0, 1.3],
           'text-anchor': 'top',
-          'text-max-width': 12,
+          'text-max-width': 11,
           'text-padding': 6,
           'text-font': ['Noto Sans Regular'],
           'text-allow-overlap': false,
@@ -2273,15 +2583,18 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
     map.on('move', () => emitCenter(false));
     map.on('moveend', () => emitCenter(true));
 
-    // Interactive cursor + clean hover tooltips (including reports, community places, jogging loops & rooms)
+    // Interactive cursor + clean hover tooltips (including reports, zoom-gated places, jogging loops & rooms)
     const hoverTargets = [
-      'um-campus-reports-circle',
+      'um-campus-reports-icon',
       'um-campus-reports-label',
-      'um-community-places-circle',
+      'um-community-places-t1',
+      'um-community-places-t2',
+      'um-community-places-t3',
       'um-community-places-label',
       'um-room-selected-3d',
       'um-rooms-3d',
       'um-pois-icon',
+      'um-pois-bus-icon',
       'um-pois-label',
       'um-faculties-label',
       'um-buildings-label',
@@ -2417,7 +2730,7 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       const title = String(p.name ?? p.title ?? '');
       let html = '';
 
-      if (f.layer.id === 'um-campus-reports-circle' || f.layer.id === 'um-campus-reports-label') {
+      if (f.layer.id === 'um-campus-reports-icon' || f.layer.id === 'um-campus-reports-label') {
         html = `
           <div class="map-tip__row">
             <span class="map-tip__tag">${String(p.categoryLabel ?? 'Report')}</span>
@@ -2426,7 +2739,12 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
           <div class="map-tip__title">${String(p.title ?? 'Campus report')}</div>
           <div class="map-tip__meta">Click to view details &amp; confirm</div>
         `;
-      } else if (f.layer.id === 'um-community-places-circle' || f.layer.id === 'um-community-places-label') {
+      } else if (
+        f.layer.id === 'um-community-places-t1' ||
+        f.layer.id === 'um-community-places-t2' ||
+        f.layer.id === 'um-community-places-t3' ||
+        f.layer.id === 'um-community-places-label'
+      ) {
         const isUnverified = p.isUnverified === true || p.isUnverified === 'true';
         html = `
           <div class="map-tip__row">
@@ -2442,7 +2760,11 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
           <div class="map-tip__meta">${String(p.floor_label ?? '')} · ${String(p.room_type ?? 'room').replace(/_/g, ' ')}</div>
           <div class="map-tip__meta">${String(p.building_name ?? '')}</div>
         `;
-      } else if (f.layer.id === 'um-pois-icon' || f.layer.id === 'um-pois-label') {
+      } else if (
+        f.layer.id === 'um-pois-icon' ||
+        f.layer.id === 'um-pois-bus-icon' ||
+        f.layer.id === 'um-pois-label'
+      ) {
         if (p.kind === 'bus_stop') {
           const refText = p.ref ? ` · ${String(p.ref)}` : '';
           html = `
@@ -2585,13 +2907,16 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       }
 
       const priorityLayers = [
-        'um-campus-reports-circle',
+        'um-campus-reports-icon',
         'um-campus-reports-label',
-        'um-community-places-circle',
+        'um-community-places-t1',
+        'um-community-places-t2',
+        'um-community-places-t3',
         'um-community-places-label',
         'um-room-selected-3d',
         'um-rooms-3d',
         'um-pois-icon',
+        'um-pois-bus-icon',
         'um-pois-label',
         'um-faculties-label',
         'um-buildings-label',
@@ -2607,19 +2932,28 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       const top = feats[0] as MapGeoJSONFeature;
       const raw = (top.properties ?? {}) as Record<string, unknown>;
 
-      if (top.layer.id === 'um-campus-reports-circle' || top.layer.id === 'um-campus-reports-label') {
+      if (top.layer.id === 'um-campus-reports-icon' || top.layer.id === 'um-campus-reports-label') {
         const foundReport = cur.campusReports?.find((r) => r.id === String(raw.id ?? ''));
         if (foundReport && cur.onSelectCampusReport) {
           cur.onSelectCampusReport(foundReport);
         }
-      } else if (top.layer.id === 'um-community-places-circle' || top.layer.id === 'um-community-places-label') {
+      } else if (
+        top.layer.id === 'um-community-places-t1' ||
+        top.layer.id === 'um-community-places-t2' ||
+        top.layer.id === 'um-community-places-t3' ||
+        top.layer.id === 'um-community-places-label'
+      ) {
         const foundPlace = cur.communityPlaces?.find((pl) => pl.id === String(raw.id ?? ''));
         if (foundPlace && cur.onSelectCommunityPlace) {
           cur.onSelectCommunityPlace(foundPlace);
         }
       } else if (top.layer.id === 'um-rooms-3d' || top.layer.id === 'um-room-selected-3d') {
         cur.onSelectRoom(toRoomProps(raw));
-      } else if (top.layer.id === 'um-pois-icon' || top.layer.id === 'um-pois-label') {
+      } else if (
+        top.layer.id === 'um-pois-icon' ||
+        top.layer.id === 'um-pois-bus-icon' ||
+        top.layer.id === 'um-pois-label'
+      ) {
         cur.onSelectPoi(String(raw.id ?? ''));
       } else if (
         top.layer.id === 'um-buildings-3d' ||
@@ -2844,6 +3178,23 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !cameraCmd) return;
+    if (cameraCmd.action === 'zoomIn') {
+      map.zoomIn({ duration: 240 });
+      return;
+    }
+    if (cameraCmd.action === 'zoomOut') {
+      map.zoomOut({ duration: 240 });
+      return;
+    }
+    if (cameraCmd.action === 'resetNorth') {
+      const nearNorth = Math.abs(map.getBearing()) < 2;
+      map.easeTo({
+        bearing: 0,
+        pitch: nearNorth ? 0 : is3D ? 52 : 0,
+        duration: 420,
+      });
+      return;
+    }
     if (cameraCmd.bounds) {
       map.fitBounds(cameraCmd.bounds as LngLatBoundsLike, {
         padding: cameraCmd.padding ?? { top: 100, bottom: 90, left: 540, right: 80 },

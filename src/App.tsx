@@ -11,6 +11,7 @@ import { FloorControls } from './components/FloorControls';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LayerControls } from './components/LayerControls';
 import { LiveNavHud } from './components/LiveNavHud';
+import { MapToolsDock } from './components/MapToolsDock';
 import { RouteOverviewBar } from './components/RouteOverviewBar';
 import { SavedPlacesSheet } from './components/SavedPlacesSheet';
 import { SearchBar, type SearchFilterChip } from './components/SearchBar';
@@ -53,6 +54,7 @@ import {
   type CommunityPlace,
   type EnvironmentalOverlayMode,
 } from './types/community';
+import { UM_OVERVIEW_LANDMARK_PINS } from './utils/mapMarkerClassifier';
 import {
   computeCustomRoute,
   decodeCustomAnchors,
@@ -222,7 +224,16 @@ export function App() {
 
   const allCommunityPlaces = useMemo<CommunityPlace[]>(() => {
     const visibleLive = liveCommunityPlaces.filter((p) => p.status !== 'rejected');
-    return [...visibleLive, ...catalogPlaces];
+    const combined = [...visibleLive, ...catalogPlaces];
+    const extras = UM_OVERVIEW_LANDMARK_PINS.filter((lm) => {
+      const lmLower = lm.name.toLowerCase();
+      return !combined.some(
+        (existing) =>
+          existing.name.toLowerCase() === lmLower ||
+          distMeters([existing.lng, existing.lat], [lm.lng, lm.lat]) < 65,
+      );
+    });
+    return [...extras, ...combined];
   }, [liveCommunityPlaces, catalogPlaces]);
 
   const searchItems = useMemo<SearchItem[]>(() => {
@@ -353,7 +364,6 @@ export function App() {
 
   // Google-Maps-style top filter chip (synced with quick-jump rail)
   const [activeChip, setActiveChip] = useState<SearchFilterChip>('all');
-  const [searchFocusSignal, setSearchFocusSignal] = useState(0);
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationNotice, setLocationNotice] = useState<string | null>(null);
@@ -399,8 +409,9 @@ export function App() {
   const layersOpen = activePanel === 'layers';
   const communityOpen = activePanel === 'community';
 
-  // Camera command
+  // Camera command & live map bearing
   const [cameraCmd, setCameraCmd] = useState<CameraCommand | null>(null);
+  const [mapBearing, setMapBearing] = useState<number>(-16);
   const camSeqRef = useRef(0);
   const sendCamera = useCallback((cmd: Omit<CameraCommand, 'seq'>) => {
     camSeqRef.current += 1;
@@ -2151,7 +2162,7 @@ export function App() {
   const hasInspectorSelection = Boolean(activeFaculty || activeBuilding || activeRoom || activePoi);
   const inspectorOpen = activePanel === 'inspector' && hasInspectorSelection;
   const hasLeftSheet = inspectorOpen || savedSheetOpen || layersOpen || communityOpen;
-  const floorOffset = directionsOpen || drawOpen || hasLeftSheet ? 524 : 104;
+  const floorOffset = directionsOpen || drawOpen || hasLeftSheet ? 484 : 84;
 
   const openDirections = useCallback(() => {
     setOverviewActive(false);
@@ -2251,7 +2262,6 @@ export function App() {
     return transitData.routes.find((r) => r.id === highlightedTransitId) ?? null;
   }, [highlightedTransitId, transitData.routes]);
 
-  const isMapBusy = directionsOpen || drawOpen || overviewActive || navActive;
   const showMobileSheet = !navActive && !overviewActive && (hasLeftSheet || directionsOpen || drawOpen);
   const showRouteOnMap = directionsOpen || drawOpen || overviewActive || navActive;
   const mapOriginCoord = useMemo<[number, number] | null>(() => {
@@ -2360,6 +2370,7 @@ export function App() {
           setCommunityPickMode(false);
         }}
         onCenterChange={setMapCenterCoord}
+        onBearingChange={setMapBearing}
       />
 
       <nav className="app-rail" aria-label="Primary navigation">
@@ -2368,24 +2379,6 @@ export function App() {
           <span className="rail-brand__text">3D Atlas</span>
         </div>
         <div className="rail-nav">
-          <button
-            type="button"
-            className="rail-item"
-            onClick={() => {
-              if (activePanel !== 'none' && activePanel !== 'inspector') {
-                setActivePanel('none');
-              }
-              setOverviewActive(false);
-              setSearchFocusSignal((v) => v + 1);
-            }}
-            disabled={isMapBusy}
-            aria-label="Search"
-          >
-            <span className="rail-item__icon">
-              <Icon name="search" size={19} />
-            </span>
-            <span className="rail-item__label">Search</span>
-          </button>
           <button
             type="button"
             className={`rail-item${zoneDirectoryOpen ? ' is-active' : ''}`}
@@ -2397,7 +2390,7 @@ export function App() {
             disabled={navActive}
           >
             <span className="rail-item__icon">
-              <Icon name="zones" size={19} />
+              <Icon name="zones" size={18} />
             </span>
             <span className="rail-item__label">Explore</span>
           </button>
@@ -2412,7 +2405,7 @@ export function App() {
             disabled={navActive}
           >
             <span className="rail-item__icon">
-              <Icon name="bus" size={19} />
+              <Icon name="bus" size={18} />
             </span>
             <span className="rail-item__label">Transit</span>
           </button>
@@ -2427,7 +2420,7 @@ export function App() {
             disabled={navActive}
           >
             <span className="rail-item__icon">
-              <Icon name="community" size={19} />
+              <Icon name="community" size={18} />
             </span>
             <span className="rail-item__label">Community</span>
           </button>
@@ -2442,7 +2435,7 @@ export function App() {
             disabled={navActive}
           >
             <span className="rail-item__icon">
-              <Icon name={savedKeys.length > 0 ? 'bookmarkFilled' : 'bookmark'} size={18} />
+              <Icon name={savedKeys.length > 0 ? 'bookmarkFilled' : 'bookmark'} size={17} />
             </span>
             <span className="rail-item__label">Saved</span>
           </button>
@@ -2456,89 +2449,41 @@ export function App() {
                 openDirections();
               }
             }}
-            aria-label="Directions"
+            aria-label="Directions and routes"
             disabled={navActive}
           >
             <span className="rail-item__icon">
-              <Icon name="directions" size={19} />
+              <Icon name="directions" size={18} />
             </span>
-            <span className="rail-item__label">Directions</span>
-          </button>
-          <button
-            type="button"
-            className={`rail-item${drawOpen ? ' is-active' : ''}`}
-            onClick={handleOpenDraw}
-            aria-label="Draw custom route"
-            disabled={navActive}
-          >
-            <span className="rail-item__icon">
-              <Icon name="draw" size={19} />
-            </span>
-            <span className="rail-item__label">Draw</span>
-          </button>
-          <button
-            type="button"
-            className={`rail-item${layersOpen ? ' is-active' : ''}`}
-            onClick={() => {
-              setOverviewActive(false);
-              togglePanel('layers');
-            }}
-            aria-label="Map layers"
-            disabled={navActive}
-          >
-            <span className="rail-item__icon">
-              <Icon name="layers" size={19} />
-            </span>
-            <span className="rail-item__label">Layers</span>
-          </button>
-          <button
-            type="button"
-            className="rail-item"
-            onClick={handleLocate}
-            aria-label="Find my location"
-            disabled={locating}
-          >
-            <span className="rail-item__icon">
-              <Icon name="locate" size={19} />
-            </span>
-            <span className="rail-item__label">{locating ? 'Finding' : 'Locate'}</span>
-          </button>
-        </div>
-        <div className="rail-foot">
-          <button
-            type="button"
-            className={`rail-item${darkMode ? ' is-active' : ''}`}
-            onClick={() => setDarkMode((v) => !v)}
-            aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-          >
-            <span className="rail-item__icon">
-              <Icon name={darkMode ? 'sun' : 'moon'} size={18} />
-            </span>
-            <span className="rail-item__label">{darkMode ? 'Light' : 'Dark'}</span>
-          </button>
-          <button
-            type="button"
-            className={`rail-item${!is3D ? ' is-active' : ''}`}
-            onClick={() => setIs3D((v) => !v)}
-            aria-label={is3D ? 'Switch to flat view' : 'Switch to 3D view'}
-          >
-            <span className="rail-item__icon">
-              <Icon name="box" size={19} />
-            </span>
-            <span className="rail-item__label">{is3D ? '3D' : '2D'}</span>
+            <span className="rail-item__label">Routes</span>
           </button>
         </div>
       </nav>
 
-      <button
-        type="button"
-        className="map-locate"
-        onClick={handleLocate}
-        disabled={locating}
-        aria-label="Find my location"
-      >
-        <Icon name="locate" size={19} />
-      </button>
+      <MapToolsDock
+        mapType={envOverlay}
+        layersOpen={layersOpen}
+        drawOpen={drawOpen}
+        is3D={is3D}
+        darkMode={darkMode}
+        locating={locating}
+        hasUserLocation={Boolean(userLocation)}
+        mapBearing={mapBearing}
+        hidden={navActive || overviewActive}
+        hideOnMobileSheet={hasLeftSheet}
+        onChangeMapType={setEnvOverlay}
+        onToggleLayers={() => {
+          setOverviewActive(false);
+          togglePanel('layers');
+        }}
+        onToggleDraw={handleOpenDraw}
+        onLocate={handleLocate}
+        onToggle3D={() => setIs3D((v) => !v)}
+        onToggleDarkMode={() => setDarkMode((v) => !v)}
+        onZoomIn={() => sendCamera({ action: 'zoomIn' })}
+        onZoomOut={() => sendCamera({ action: 'zoomOut' })}
+        onResetNorth={() => sendCamera({ action: 'resetNorth' })}
+      />
 
       <SearchBar
         items={searchItems}
@@ -2554,7 +2499,6 @@ export function App() {
         onSelectItem={handleSelectSearchItem}
         onNavigateRecommendation={handleNavigateRecommendation}
         onOpenDirections={openDirections}
-        focusSignal={searchFocusSignal}
       />
 
       {bannerInfo && (
@@ -2970,8 +2914,6 @@ export function App() {
         visibility={visibility}
         is3D={is3D}
         darkMode={darkMode}
-        envOverlay={envOverlay}
-        onChangeEnvOverlay={setEnvOverlay}
         onToggleLayer={(key) => setVisibility((v) => ({ ...v, [key]: !v[key] }))}
         onToggle3D={() => setIs3D((v) => !v)}
         onToggleDarkMode={() => setDarkMode((v) => !v)}
@@ -2990,26 +2932,12 @@ export function App() {
       <nav className="app-mobilebar" aria-label="Primary navigation">
         <button
           type="button"
-          className="mobile-bar__item"
-          onClick={() => {
-            if (activePanel !== 'none' && activePanel !== 'inspector') {
-              setActivePanel('none');
-            }
-            setSearchFocusSignal((v) => v + 1);
-          }}
-          disabled={isMapBusy}
-        >
-          <Icon name="search" size={19} />
-          Search
-        </button>
-        <button
-          type="button"
           className={`mobile-bar__item${zoneDirectoryOpen ? ' is-active' : ''}`}
           onClick={() => togglePanel('explore')}
           disabled={navActive}
         >
-          <Icon name="zones" size={19} />
-          Explore
+          <Icon name="zones" size={18} />
+          <span>Explore</span>
         </button>
         <button
           type="button"
@@ -3017,8 +2945,8 @@ export function App() {
           onClick={() => togglePanel('transit')}
           disabled={navActive}
         >
-          <Icon name="bus" size={19} />
-          Transit
+          <Icon name="bus" size={18} />
+          <span>Transit</span>
         </button>
         <button
           type="button"
@@ -3026,8 +2954,8 @@ export function App() {
           onClick={() => togglePanel('community')}
           disabled={navActive}
         >
-          <Icon name="community" size={19} />
-          Hub
+          <Icon name="community" size={18} />
+          <span>Hub</span>
         </button>
         <button
           type="button"
@@ -3035,8 +2963,8 @@ export function App() {
           onClick={() => togglePanel('saved')}
           disabled={navActive}
         >
-          <Icon name={savedKeys.length > 0 ? 'bookmarkFilled' : 'bookmark'} size={19} />
-          Saved
+          <Icon name={savedKeys.length > 0 ? 'bookmarkFilled' : 'bookmark'} size={18} />
+          <span>Saved</span>
         </button>
         <button
           type="button"
@@ -3050,29 +2978,8 @@ export function App() {
           }}
           disabled={navActive}
         >
-          <Icon name="directions" size={19} />
-          Routes
-        </button>
-        <button
-          type="button"
-          className={`mobile-bar__item${drawOpen ? ' is-active' : ''}`}
-          onClick={handleOpenDraw}
-          disabled={navActive}
-        >
-          <Icon name="draw" size={19} />
-          Draw
-        </button>
-        <button
-          type="button"
-          className={`mobile-bar__item${layersOpen ? ' is-active' : ''}`}
-          onClick={() => {
-            setOverviewActive(false);
-            togglePanel('layers');
-          }}
-          disabled={navActive}
-        >
-          <Icon name="layers" size={19} />
-          Layers
+          <Icon name="directions" size={18} />
+          <span>Routes</span>
         </button>
       </nav>
 
