@@ -1,0 +1,34 @@
+# UM 3D Atlas — Firestore Security Specification (Phase 0 TDD)
+
+## Data Invariants
+
+1. **Zero Public PII**: No email addresses, phone numbers, or private account details are stored in `campus_reports`, `community_places`, or `votes`. Only `authorUid` and public `authorDisplayName` (max 64 chars) are persisted.
+2. **Geographic Containment**: Every report and community place coordinate MUST lie within Universiti Malaya campus bounds (`3.1035 <= lat <= 3.1425`, `101.6295 <= lng <= 101.6730`).
+3. **Verified Identity Writes**: All writes require `request.auth != null && request.auth.token.email_verified == true`.
+4. **Role & Moderation Separation**:
+   - Standard verified users may ONLY create `community_places` with `status == 'unverified'` and `confirmCount == 0`.
+   - Standard verified users may NEVER set `status` to `'verified'` or `'rejected'`.
+   - Admin privileges belong exclusively to verified `hyevanlim0183@gmail.com` or UIDs listed in `/admins/{uid}`.
+5. **Bounded Per-Category Report Durations**:
+   - `shuttle_crowd`: `0.5 <= durationHours <= 12` (expiresAt required)
+   - `facility_status`: `1 <= durationHours <= 72` (expiresAt required)
+   - `path_access`: `1 <= durationHours <= 720` (expiresAt required)
+   - `map_correction`: `durationHours == 0` (`expiresAt == null`) OR `24 <= durationHours <= 2160` (`expiresAt` required)
+6. **Temporal Integrity & Immutability**: `createdAt == request.time` on create; `createdAt` and `authorUid` are immutable on update; `updatedAt == request.time` on update.
+7. **Atomic Single-Vote Enforcement**: Incrementing `confirmCount` or `resolveCount` by `+1` requires creating `/votes/{request.auth.uid}` atomically in the same batch (`existsAfter` / `getAfter`).
+8. **Terminal State Locking**: Non-admins cannot mutate `campus_reports` once `status == 'resolved'` or `community_places` once `status == 'rejected'`.
+
+## The Dirty Dozen Adversarial Payloads (Must All Return PERMISSION_DENIED)
+
+1. **Identity Spoofing on Create**: User A submits `campus_reports/rep1` with `authorUid: "userB"`.
+2. **Self-Verification Privilege Escalation**: Non-admin user creates `community_places/pl1` with `status: "verified"`.
+3. **Shadow Field Injection**: User submits `community_places/pl2` with an undeclared ghost key `isOfficial: true`.
+4. **Email Spoofing Attack**: User with `email: "hyevanlim0183@gmail.com"` and `email_verified: false` attempts to verify a place.
+5. **Out-of-Bounds Coordinate Spam**: User submits a place at `lat: 40.7128, lng: -74.0060` (outside UM campus).
+6. **Duration Abuse Attack**: User creates a `shuttle_crowd` report with `durationHours: 99999` or `expiresAt: null`.
+7. **Counter Inflation Without Vote**: User updates `campus_reports/rep1` setting `confirmCount: 500` without creating `/votes/{uid}`.
+8. **Double Voting Attack**: User tries to overwrite `/campus_reports/rep1/votes/{uid}` a second time.
+9. **Terminal State Resurrection**: Non-admin tries to flip a `resolved` report back to `active` or edit a `rejected` place.
+10. **Immutable Field Tampering**: Author updates a place and alters `createdAt` or `authorUid`.
+11. **Resource / ID Poisoning**: User attempts to write to a 200-char invalid ID or injects a 10KB `description` string.
+12. **Admin Registry Self-Grant**: Non-admin attempts to create `/admins/{myUid}` or read another user's `/admins/{otherUid}` or `/votes/{otherUid}`.

@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import { Icon } from './Icon';
 import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
 import type { MapLayerVisibility } from '../types/map';
+import type { EnvironmentalOverlayMode } from '../types/community';
 
 interface LayerControlsProps {
   open: boolean;
   visibility: MapLayerVisibility;
   is3D: boolean;
   darkMode: boolean;
+  envOverlay: EnvironmentalOverlayMode;
+  onChangeEnvOverlay: (mode: EnvironmentalOverlayMode) => void;
   onToggleLayer: (key: keyof MapLayerVisibility) => void;
   onToggle3D: () => void;
   onToggleDarkMode: () => void;
@@ -27,6 +30,8 @@ const LAYER_ROWS: { key: keyof MapLayerVisibility; label: string; color: string 
   { key: 'boundary', label: 'Campus boundary', color: '#1a73e8' },
   { key: 'faculties', label: 'Faculty & college overlays', color: '#5f84b8' },
   { key: 'buildings3d', label: '3D buildings & rooms', color: '#70757a' },
+  { key: 'communityPlaces', label: 'UM community places', color: '#c2410c' },
+  { key: 'campusReports', label: 'Live campus reports', color: '#d97706' },
   { key: 'busRoutes', label: 'Shuttle & RapidKL lines', color: '#d9532f' },
   { key: 'pois', label: 'Bus stops, rail & gates', color: '#137333' },
   { key: 'joggingRoutes', label: 'Jogging routes & loops', color: '#2e7d5b' },
@@ -35,11 +40,20 @@ const LAYER_ROWS: { key: keyof MapLayerVisibility; label: string; color: string 
   { key: 'labels', label: 'Zone & building labels', color: '#3c4043' },
 ];
 
+const ENV_OVERLAYS: { id: EnvironmentalOverlayMode; label: string }[] = [
+  { id: 'none', label: 'Standard' },
+  { id: 'elevation', label: 'Elevation' },
+  { id: 'topography', label: 'Topo' },
+  { id: 'air-quality', label: 'AQI' },
+];
+
 export function LayerControls({
   open,
   visibility,
   is3D,
   darkMode,
+  envOverlay,
+  onChangeEnvOverlay,
   onToggleLayer,
   onToggle3D,
   onToggleDarkMode,
@@ -148,6 +162,24 @@ export function LayerControls({
               <Icon name="moon" size={14} />
               Dark
             </button>
+          </div>
+
+          <div>
+            <p className="m3-eyebrow" style={{ marginBottom: 6 }}>
+              Terrain &amp; Environment Map
+            </p>
+            <div className="m3-segmented" role="group" aria-label="Terrain and environment overlay">
+              {ENV_OVERLAYS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`m3-segmented__item${envOverlay === opt.id ? ' is-active' : ''}`}
+                  onClick={() => onChangeEnvOverlay(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 

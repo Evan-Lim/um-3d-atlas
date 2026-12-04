@@ -1,0 +1,271 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'hyevanlim0183@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isUmCoord(lat, lng) {
+      return lat is number && lng is number &&
+        lat >= 3.1035 && lat <= 3.1425 &&
+        lng >= 101.6295 && lng <= 101.6730;
+    }
+
+    function isSafeOptionalUrl(url) {
+      return url is string && url.size() <= 360 &&
+        (url == '' || url.matches('^https://.*'));
+    }
+
+    function isValidReportDuration(category, durationHours, createdAt, expiresAt) {
+      return durationHours is number && (
+        (category == 'shuttle_crowd' && durationHours >= 0.5 && durationHours <= 12 && expiresAt is timestamp && expiresAt > createdAt) ||
+        (category == 'facility_status' && durationHours >= 1 && durationHours <= 72 && expiresAt is timestamp && expiresAt > createdAt) ||
+        (category == 'path_access' && durationHours >= 1 && durationHours <= 720 && expiresAt is timestamp && expiresAt > createdAt) ||
+        (category == 'map_correction' && (
+          (durationHours == 0 && expiresAt == null) ||
+          (durationHours >= 24 && durationHours <= 2160 && expiresAt is timestamp && expiresAt > createdAt)
+        ))
+      );
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidCampusReport(data) {
+      return data.keys().hasAll([
+          'category', 'title', 'description', 'severity', 'lat', 'lng',
+          'targetPlaceKey', 'targetPlaceName', 'durationHours', 'status',
+          'authorUid', 'authorDisplayName', 'confirmCount', 'resolveCount',
+          'createdAt', 'updatedAt', 'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'category', 'title', 'description', 'severity', 'lat', 'lng',
+          'targetPlaceKey', 'targetPlaceName', 'durationHours', 'status',
+          'authorUid', 'authorDisplayName', 'confirmCount', 'resolveCount',
+          'createdAt', 'updatedAt', 'expiresAt'
+        ]) &&
+        data.category in ['path_access', 'shuttle_crowd', 'map_correction', 'facility_status'] &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 100 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.severity in ['info', 'warning', 'urgent'] &&
+        isUmCoord(data.lat, data.lng) &&
+        data.targetPlaceKey is string && data.targetPlaceKey.size() <= 120 &&
+        data.targetPlaceName is string && data.targetPlaceName.size() <= 120 &&
+        data.status in ['active', 'resolved'] &&
+        isValidId(data.authorUid) &&
+        data.authorDisplayName is string && data.authorDisplayName.size() >= 1 && data.authorDisplayName.size() <= 64 &&
+        data.confirmCount is int && data.confirmCount >= 0 && data.confirmCount <= 100000 &&
+        data.resolveCount is int && data.resolveCount >= 0 && data.resolveCount <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidReportDuration(data.category, data.durationHours, data.createdAt, data.expiresAt);
+    }
+
+    function isValidCommunityPlace(data) {
+      return data.keys().hasAll([
+          'name', 'category', 'description', 'floorNote', 'lat', 'lng',
+          'sourceUrl', 'status', 'authorUid', 'authorDisplayName',
+          'confirmCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'category', 'description', 'floorNote', 'lat', 'lng',
+          'sourceUrl', 'status', 'authorUid', 'authorDisplayName',
+          'confirmCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.category in ['food', 'study', 'surau', 'services', 'parking', 'facility', 'room', 'other'] &&
+        data.description is string && data.description.size() <= 500 &&
+        data.floorNote is string && data.floorNote.size() <= 80 &&
+        isUmCoord(data.lat, data.lng) &&
+        isSafeOptionalUrl(data.sourceUrl) &&
+        data.status in ['unverified', 'verified', 'rejected'] &&
+        isValidId(data.authorUid) &&
+        data.authorDisplayName is string && data.authorDisplayName.size() >= 1 && data.authorDisplayName.size() <= 64 &&
+        data.confirmCount is int && data.confirmCount >= 0 && data.confirmCount <= 100000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInteractionVote(data, voteId) {
+      return data.keys().hasAll(['uid', 'voteType', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'voteType', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == voteId &&
+        data.uid == request.auth.uid &&
+        data.voteType in ['confirm', 'resolve'] &&
+        data.createdAt == request.time;
+    }
+
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == adminUid &&
+        data.createdAt == request.time;
+    }
+
+    // --- Collection: campus_reports ---
+    match /campus_reports/{reportId} {
+      allow get: if isValidId(reportId) && resource.data.status in ['active', 'resolved'];
+      allow list: if resource.data.status in ['active', 'resolved'];
+
+      allow create: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidCampusReport(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().confirmCount == 0 &&
+        incoming().resolveCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        isValidCampusReport(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Tier 1: Admin full moderation override
+          isAdmin() ||
+          // Tier 2: Author resolves or updates details while report is active
+          (
+            existing().status == 'active' &&
+            existing().authorUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'severity', 'status', 'durationHours', 'expiresAt', 'updatedAt'])
+          ) ||
+          // Tier 3: Community atomic confirmation vote (+1 confirmCount with /votes/{uid})
+          (
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'updatedAt']) &&
+            incoming().confirmCount == existing().confirmCount + 1 &&
+            !exists(/databases/$(database)/documents/campus_reports/$(reportId)/votes/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/campus_reports/$(reportId)/votes/$(request.auth.uid))
+          ) ||
+          // Tier 4: Community atomic resolve flag (+1 resolveCount with /votes/{uid})
+          (
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['resolveCount', 'updatedAt']) &&
+            incoming().resolveCount == existing().resolveCount + 1 &&
+            !exists(/databases/$(database)/documents/campus_reports/$(reportId)/votes/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/campus_reports/$(reportId)/votes/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(reportId) &&
+        (isAdmin() || existing().authorUid == request.auth.uid);
+
+      match /votes/{voteId} {
+        allow get: if isSignedIn() && isValidId(reportId) && isValidId(voteId) && voteId == request.auth.uid;
+        allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(reportId) &&
+          isValidId(voteId) &&
+          isValidInteractionVote(incoming(), voteId) &&
+          exists(/databases/$(database)/documents/campus_reports/$(reportId)) &&
+          get(/databases/$(database)/documents/campus_reports/$(reportId)).data.status == 'active' &&
+          getAfter(/databases/$(database)/documents/campus_reports/$(reportId)).data.updatedAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // --- Collection: community_places ---
+    match /community_places/{placeId} {
+      allow get: if isValidId(placeId) && (
+        resource.data.status in ['verified', 'unverified'] ||
+        isAdmin()
+      );
+      allow list: if resource.data.status in ['verified', 'unverified'] || isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(placeId) &&
+        isValidCommunityPlace(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().confirmCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().status == 'unverified' || (incoming().status == 'verified' && isAdmin()));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(placeId) &&
+        isValidCommunityPlace(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Tier 1: Admin can verify, reject, or edit any community place
+          isAdmin() ||
+          // Tier 2: Author edits non-status details while not rejected
+          (
+            existing().status != 'rejected' &&
+            existing().authorUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'floorNote', 'lat', 'lng', 'sourceUrl', 'updatedAt'])
+          ) ||
+          // Tier 3: Community atomic confirmation vote (+1 confirmCount with /votes/{uid})
+          (
+            existing().status in ['unverified', 'verified'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'updatedAt']) &&
+            incoming().confirmCount == existing().confirmCount + 1 &&
+            !exists(/databases/$(database)/documents/community_places/$(placeId)/votes/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/community_places/$(placeId)/votes/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(placeId) &&
+        (isAdmin() || (existing().authorUid == request.auth.uid && existing().status == 'unverified'));
+
+      match /votes/{voteId} {
+        allow get: if isSignedIn() && isValidId(placeId) && isValidId(voteId) && voteId == request.auth.uid;
+        allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(placeId) &&
+          isValidId(voteId) &&
+          isValidInteractionVote(incoming(), voteId) &&
+          incoming().voteType == 'confirm' &&
+          exists(/databases/$(database)/documents/community_places/$(placeId)) &&
+          get(/databases/$(database)/documents/community_places/$(placeId)).data.status in ['unverified', 'verified'] &&
+          getAfter(/databases/$(database)/documents/community_places/$(placeId)).data.updatedAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    // --- Collection: admins (Private Registry) ---
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (adminUid == request.auth.uid || isAdmin());
+      allow list: if false;
+      allow create: if isBootstrappedAdmin() && isValidId(adminUid) && isValidAdminRecord(incoming(), adminUid);
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(adminUid);
+    }
+  }
+}

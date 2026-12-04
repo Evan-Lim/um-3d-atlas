@@ -10,7 +10,8 @@ export type SearchFilterChip =
   | 'institute'
   | 'room'
   | 'transit'
-  | 'gate';
+  | 'gate'
+  | 'community';
 
 interface SearchBarProps {
   items: SearchItem[];
@@ -34,6 +35,7 @@ const CHIPS: { id: SearchFilterChip; label: string; icon: IconName }[] = [
   { id: 'faculty', label: 'Faculties', icon: 'graduation' },
   { id: 'college', label: 'Colleges (KK)', icon: 'building' },
   { id: 'institute', label: 'Institutes', icon: 'globe' },
+  { id: 'community', label: 'Places', icon: 'community' },
   { id: 'room', label: 'Rooms', icon: 'door' },
   { id: 'transit', label: 'Transit', icon: 'bus' },
   { id: 'gate', label: 'Gates', icon: 'pin' },
@@ -47,6 +49,7 @@ const ICON_FOR_KIND: Record<string, IconName> = {
   bus_stop: 'bus',
   rail_station: 'train',
   point: 'pin',
+  community_place: 'community',
 };
 
 const REC_ICON: Record<RecommendedPlace['category'], IconName> = {
@@ -133,6 +136,9 @@ export function SearchBar({
     }
     if (activeChip === 'transit') {
       return items.filter((i) => i.kind === 'rail_station' || i.kind === 'bus_stop');
+    }
+    if (activeChip === 'community') {
+      return items.filter((i) => i.kind === 'community_place');
     }
     return items.filter((i) => i.kind === 'gate');
   }, [items, activeChip]);
@@ -394,6 +400,7 @@ export function SearchBar({
                       </span>
                       <span className="search-result__sub" style={{ display: 'block' }}>
                         {isSaved ? 'Saved · ' : isRecent ? 'Recent · ' : ''}
+                        {it.communityStatus === 'unverified' ? 'Unverified · ' : ''}
                         {it.subtitle}
                       </span>
                     </span>

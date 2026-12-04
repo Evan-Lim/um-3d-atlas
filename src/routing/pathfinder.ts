@@ -104,21 +104,72 @@ class MinHeap {
   }
 }
 
+export interface ScenicContextData {
+  parks?: GeoJSON.FeatureCollection;
+  water?: GeoJSON.FeatureCollection;
+  jogging?: GeoJSON.FeatureCollection;
+}
+
+function collectSampleCoords(fc: GeoJSON.FeatureCollection | undefined, maxStride = 3): [number, number][] {
+  if (!fc?.features) return [];
+  const pts: [number, number][] = [];
+  for (const ft of fc.features) {
+    const geom = ft.geometry;
+    if (!geom) continue;
+    if (geom.type === 'Point') {
+      pts.push(geom.coordinates as [number, number]);
+    } else if (geom.type === 'LineString') {
+      for (let i = 0; i < geom.coordinates.length; i += maxStride) {
+        pts.push(geom.coordinates[i] as [number, number]);
+      }
+    } else if (geom.type === 'Polygon') {
+      const ring = geom.coordinates[0] || [];
+      if (ring.length > 0) {
+        let sx = 0;
+        let sy = 0;
+        for (let i = 0; i < ring.length; i += 1) {
+          sx += ring[i][0];
+          sy += ring[i][1];
+        }
+        pts.push([sx / ring.length, sy / ring.length]);
+        for (let i = 0; i < ring.length; i += Math.max(4, Math.floor(ring.length / 4))) {
+          pts.push(ring[i] as [number, number]);
+        }
+      }
+    } else if (geom.type === 'MultiPolygon') {
+      const ring = geom.coordinates[0]?.[0] || [];
+      if (ring.length > 0) {
+        let sx = 0;
+        let sy = 0;
+        for (let i = 0; i < ring.length; i += 1) {
+          sx += ring[i][0];
+          sy += ring[i][1];
+        }
+        pts.push([sx / ring.length, sy / ring.length]);
+      }
+    }
+  }
+  return pts;
+}
+
 export class CampusRouter {
   private nodes: [number, number][];
   private adj: AdjEdge[][];
   private drivableNodes: Set<number>;
   private bikeableNodes: Set<number>;
   private accessibleNodes: Set<number>;
+  private nodeScenicScore: Float32Array;
+  private scenicAnchorNodes: number[] = [];
   private transitRoutes: TransitRoute[] = [];
   private routePolylines = new Map<string, [number, number][]>();
 
-  constructor(graph: GraphData, transit?: TransitData) {
+  constructor(graph: GraphData, transit?: TransitData, scenicContext?: ScenicContextData) {
     this.nodes = graph.nodes;
     this.adj = Array.from({ length: graph.nodes.length }, () => []);
     this.drivableNodes = new Set();
     this.bikeableNodes = new Set();
     this.accessibleNodes = new Set();
+    this.nodeScenicScore = new Float32Array(graph.nodes.length);
 
     for (const [u, v, dist, kind, flags, name] of graph.edges) {
       this.adj[u].push({ to: v, dist, kind, flags, name });
@@ -146,6 +197,62 @@ export class CampusRouter {
         }
       }
     }
+
+    if (scenicContext) {
+      this.computeScenicScores(scenicContext);
+    }
+  }
+
+  private computeScenicScores(ctx: ScenicContextData) {
+    const waterPts = collectSampleCoords(ctx.water, 2);
+    const parkPts = collectSampleCoords(ctx.parks, 3);
+    const jogPts = collectSampleCoords(ctx.jogging, 3);
+    const candidates: { idx: number; score: number }[] = [];
+
+    for (let i = 0; i < this.nodes.length; i += 1) {
+      const pt = this.nodes[i];
+      let score = 0;
+
+      for (let w = 0; w < waterPts.length; w += 1) {
+        const d = distMeters(pt, waterPts[w]);
+        if (d < 150) {
+          score = Math.max(score, 0.55 * (1 - d / 150));
+          if (score >= 0.52) break;
+        }
+      }
+      let parkBonus = 0;
+      for (let p = 0; p < parkPts.length; p += 1) {
+        const d = distMeters(pt, parkPts[p]);
+        if (d < 120) {
+          parkBonus = Math.max(parkBonus, 0.42 * (1 - d / 120));
+          if (parkBonus >= 0.38) break;
+        }
+      }
+      let jogBonus = 0;
+      for (let j = 0; j < jogPts.length; j += 1) {
+        const d = distMeters(pt, jogPts[j]);
+        if (d < 55) {
+          jogBonus = Math.max(jogBonus, 0.48 * (1 - d / 55));
+          if (jogBonus >= 0.44) break;
+        }
+      }
+
+      const total = Math.min(1, score + parkBonus + jogBonus);
+      this.nodeScenicScore[i] = total;
+      if (total >= 0.42 && this.adj[i].length >= 2) {
+        candidates.push({ idx: i, score: total });
+      }
+    }
+
+    // Select up to 18 well-spaced high-scenic campus anchors (Tasik Varsiti, Rimba Ilmu, parks)
+    candidates.sort((a, b) => b.score - a.score);
+    const picked: number[] = [];
+    for (const c of candidates) {
+      if (picked.length >= 18) break;
+      const tooClose = picked.some((p) => distMeters(this.nodes[p], this.nodes[c.idx]) < 150);
+      if (!tooClose) picked.push(c.idx);
+    }
+    this.scenicAnchorNodes = picked;
   }
 
   findNearestNode(coord: [number, number], mode: RouteMode = 'walk', stepFree = false): number {
@@ -173,9 +280,29 @@ export class CampusRouter {
     return bestIdx;
   }
 
-  private edgeWeight(edge: AdjEdge, mode: 'walk' | 'bike' | 'drive', stepFree: boolean): number {
+  private edgeWeight(
+    edge: AdjEdge,
+    mode: 'walk' | 'bike' | 'drive',
+    stepFree: boolean,
+    scenic = false,
+  ): number {
     if (mode === 'drive') {
       return edge.flags & 1 ? edge.dist : Infinity;
+    }
+    if (scenic) {
+      const green = this.nodeScenicScore[edge.to] || 0;
+      const greenDiscount = 1 - green * 0.42; // up to 42% preference for lakes, parks, & jogging paths
+      if (mode === 'bike') {
+        if (edge.kind === 3 || !((edge.flags & 1) || (edge.flags & 2))) return Infinity;
+        if (edge.kind === 1 || edge.kind === 2) return edge.dist * 0.78 * greenDiscount;
+        return edge.dist * 1.45 * greenDiscount;
+      }
+      if (stepFree && (edge.kind === 3 || !(edge.flags & 2))) return Infinity;
+      if (edge.kind === 1) return edge.dist * 0.72 * greenDiscount;
+      if (edge.kind === 2) return edge.dist * 0.76 * greenDiscount;
+      if (edge.kind === 3) return edge.dist * 1.32;
+      // Strongly discourage motor roads on meandering scenic walks
+      return edge.dist * 1.78 * greenDiscount;
     }
     if (mode === 'bike') {
       // Strictly avoid stairs; prefer campus roads and paved paths
@@ -201,6 +328,7 @@ export class CampusRouter {
     goalIdx: number,
     mode: 'walk' | 'bike' | 'drive',
     stepFree: boolean,
+    scenic = false,
   ): { nodeSeq: number[]; edgeSeq: AdjEdge[] } | null {
     const n = this.nodes.length;
     const gScore = new Float64Array(n).fill(Infinity);
@@ -208,7 +336,15 @@ export class CampusRouter {
     const parentEdge: (AdjEdge | null)[] = new Array(n).fill(null);
     const closed = new Uint8Array(n);
 
-    const hScale = mode === 'drive' ? 1.0 : mode === 'bike' ? 0.9 : stepFree ? 0.88 : 0.82;
+    const hScale = scenic
+      ? 0.42
+      : mode === 'drive'
+        ? 1.0
+        : mode === 'bike'
+          ? 0.9
+          : stepFree
+            ? 0.88
+            : 0.82;
     const goalCoord = this.nodes[goalIdx];
 
     gScore[startIdx] = 0;
@@ -228,7 +364,7 @@ export class CampusRouter {
 
       for (const edge of this.adj[u]) {
         if (closed[edge.to]) continue;
-        const w = this.edgeWeight(edge, mode, stepFree);
+        const w = this.edgeWeight(edge, mode, stepFree, scenic);
         if (!Number.isFinite(w)) continue;
         const tentative = gScore[u] + w;
         if (tentative < gScore[edge.to]) {
@@ -711,11 +847,26 @@ export class CampusRouter {
     };
   }
 
+  private computeGreenRatio(nodeSeq: number[], edgeSeq: AdjEdge[]): number {
+    let total = 0;
+    let green = 0;
+    for (let i = 0; i < edgeSeq.length; i += 1) {
+      const e = edgeSeq[i];
+      const sc = Math.max(this.nodeScenicScore[nodeSeq[i]] || 0, this.nodeScenicScore[nodeSeq[i + 1]] || 0);
+      total += e.dist;
+      if (e.kind === 1 || e.kind === 2 || sc >= 0.3) {
+        green += e.dist;
+      }
+    }
+    return total > 0 ? Math.round((green / total) * 100) : 0;
+  }
+
   private computeWalkOrDrive(
     origin: SearchItem,
     dest: SearchItem,
     mode: 'walk' | 'bike' | 'drive',
     stepFree: boolean,
+    scenic = false,
   ): ComputedRoute | null {
     const startIdx =
       mode === 'walk' && !stepFree && origin.entrance_node >= 0 && origin.entrance_node < this.nodes.length
@@ -726,20 +877,72 @@ export class CampusRouter {
         ? dest.entrance_node
         : this.findNearestNode(dest.center, mode, stepFree);
 
-    const res = this.runAStar(startIdx, goalIdx, mode, stepFree);
+    const useScenic = scenic && (mode === 'walk' || mode === 'bike');
+    let res = this.runAStar(startIdx, goalIdx, mode, stepFree, useScenic);
+
+    // For scenic meandering routes, try routing gently past a nearby lakeside/park anchor
+    // so the stroll genuinely meanders through UM greenery without absurd detours.
+    if (useScenic && res && this.scenicAnchorNodes.length > 0) {
+      const directDist = res.edgeSeq.reduce((acc, e) => acc + e.dist, 0);
+      if (directDist >= 180) {
+        const directGreen = this.computeGreenRatio(res.nodeSeq, res.edgeSeq);
+        let bestCandidate = res;
+        let bestValue = directGreen + (directDist > 0 ? 0 : 0);
+
+        const eligibleAnchors = this.scenicAnchorNodes
+          .map((anchorIdx) => {
+            const dA = distMeters(this.nodes[startIdx], this.nodes[anchorIdx]);
+            const dB = distMeters(this.nodes[anchorIdx], this.nodes[goalIdx]);
+            return { anchorIdx, approxDetour: (dA + dB) / Math.max(1, directDist), dA, dB };
+          })
+          .filter((a) => a.dA > 75 && a.dB > 75 && a.approxDetour <= 1.52)
+          .sort((a, b) => a.approxDetour - b.approxDetour)
+          .slice(0, 4);
+
+        for (const cand of eligibleAnchors) {
+          const leg1 = this.runAStar(startIdx, cand.anchorIdx, mode, stepFree, true);
+          const leg2 = this.runAStar(cand.anchorIdx, goalIdx, mode, stepFree, true);
+          if (!leg1 || !leg2) continue;
+
+          // Avoid sharp backtracking overlap between legs
+          const leg1Set = new Set(leg1.nodeSeq.slice(0, -1));
+          let overlapCount = 0;
+          for (const nid of leg2.nodeSeq.slice(1)) {
+            if (leg1Set.has(nid)) overlapCount += 1;
+          }
+          if (overlapCount > 3) continue;
+
+          const combinedNodes = [...leg1.nodeSeq, ...leg2.nodeSeq.slice(1)];
+          const combinedEdges = [...leg1.edgeSeq, ...leg2.edgeSeq];
+          const combDist = combinedEdges.reduce((acc, e) => acc + e.dist, 0);
+          const ratio = combDist / Math.max(1, directDist);
+          if (ratio < 1.08 || ratio > 1.58) continue;
+
+          const greenPct = this.computeGreenRatio(combinedNodes, combinedEdges);
+          const scenicScore = greenPct + (this.nodeScenicScore[cand.anchorIdx] || 0) * 24 - (ratio - 1.2) * 18;
+          if (scenicScore > bestValue + 4) {
+            bestValue = scenicScore;
+            bestCandidate = { nodeSeq: combinedNodes, edgeSeq: combinedEdges };
+          }
+        }
+        res = bestCandidate;
+      }
+    }
+
     if (!res) {
       if (mode === 'bike') {
-        const accessibleFallback = this.computeWalkOrDrive(origin, dest, 'walk', true);
+        const accessibleFallback = this.computeWalkOrDrive(origin, dest, 'walk', true, useScenic);
         if (accessibleFallback) return { ...accessibleFallback, mode: 'bike', stepFreeUsed: true };
-        const walkFallback = this.computeWalkOrDrive(origin, dest, 'walk', false);
+        const walkFallback = this.computeWalkOrDrive(origin, dest, 'walk', false, useScenic);
         return walkFallback ? { ...walkFallback, mode: 'bike' } : null;
       }
       if (mode === 'drive' || stepFree) {
-        return this.computeWalkOrDrive(origin, dest, 'walk', false);
+        return this.computeWalkOrDrive(origin, dest, 'walk', false, false);
       }
       return null;
     }
 
+    const greenPathPct = this.computeGreenRatio(res.nodeSeq, res.edgeSeq);
     const built = this.buildWalkLegs(res.nodeSeq, res.edgeSeq, mode);
     const connector = this.connectPointEnds(origin, dest, built.coordinates, built.segments);
     built.totalDistanceM += connector.startM + connector.endM;
@@ -812,12 +1015,14 @@ export class CampusRouter {
       coord: dest.center,
     });
 
-    const speedMpm = mode === 'drive' ? 420 : mode === 'bike' ? 240 : stepFree ? 68 : 80;
+    const speedMpm = mode === 'drive' ? 420 : mode === 'bike' ? (useScenic ? 215 : 240) : stepFree ? 68 : useScenic ? 74 : 80;
     const estimatedMinutes = Math.max(1, Math.round(totalDistanceM / speedMpm));
 
     return {
       mode,
       stepFreeUsed: mode === 'bike' || (mode === 'walk' && stepFree),
+      scenicUsed: useScenic,
+      greenPathPct,
       coordinates: built.coordinates,
       segments: built.segments,
       totalDistanceM: Math.round(totalDistanceM),
@@ -835,13 +1040,14 @@ export class CampusRouter {
     origin: SearchItem,
     dest: SearchItem,
     mode: RouteMode,
-    options?: { stepFree?: boolean },
+    options?: { stepFree?: boolean; scenic?: boolean },
   ): ComputedRoute | null {
     const stepFree = Boolean(options?.stepFree);
+    const scenic = Boolean(options?.scenic);
     if (mode === 'bus') {
       return this.computeBusRoute(origin, dest, stepFree);
     }
-    return this.computeWalkOrDrive(origin, dest, mode, stepFree);
+    return this.computeWalkOrDrive(origin, dest, mode, stepFree, scenic);
   }
 
   /**
@@ -879,7 +1085,7 @@ export class CampusRouter {
     stops: SearchItem[],
     dest: SearchItem,
     mode: RouteMode,
-    options?: { stepFree?: boolean },
+    options?: { stepFree?: boolean; scenic?: boolean },
   ): ComputedRoute | null {
     if (stops.length === 0) {
       return this.computeRoute(origin, dest, mode, options);
@@ -901,6 +1107,8 @@ export class CampusRouter {
     let shortcutCount = 0;
     let stepsCount = 0;
     let stepFreeUsed = true;
+    let scenicUsed = false;
+    let greenWeightedSum = 0;
 
     for (let i = 0; i < chain.length - 1; i++) {
       const from = chain[i];
@@ -944,6 +1152,8 @@ export class CampusRouter {
       shortcutCount += leg.shortcutCount;
       stepsCount += leg.stepsCount;
       stepFreeUsed = stepFreeUsed && leg.stepFreeUsed;
+      scenicUsed = scenicUsed || Boolean(leg.scenicUsed);
+      greenWeightedSum += (leg.greenPathPct ?? 0) * leg.totalDistanceM;
 
       for (const code of leg.busRoutesUsed) {
         if (!busRoutesUsed.includes(code)) busRoutesUsed.push(code);
@@ -979,6 +1189,8 @@ export class CampusRouter {
     return {
       mode,
       stepFreeUsed,
+      scenicUsed,
+      greenPathPct: totalDistanceM > 0 ? Math.round(greenWeightedSum / totalDistanceM) : undefined,
       coordinates,
       segments,
       totalDistanceM: Math.round(totalDistanceM),

@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import type { CampusWeatherReport, HeatLevel, RainLevel } from '../types/map';
+import type { CampusAirQualityReport } from '../types/community';
 
 interface CampusConditionsBarProps {
   elevationM: number | null;
   elevationSource: 'gps' | 'place' | 'map';
   weather: CampusWeatherReport | null;
+  airQuality: CampusAirQualityReport | null;
   weatherLoading: boolean;
   hasRightBanner: boolean;
   onRefreshWeather: () => void;
+  onShowAirQualityMap?: () => void;
 }
 
 function heatToneClass(level: HeatLevel): string {
@@ -34,9 +37,11 @@ export function CampusConditionsBar({
   elevationM,
   elevationSource,
   weather,
+  airQuality,
   weatherLoading,
   hasRightBanner,
   onRefreshWeather,
+  onShowAirQualityMap,
 }: CampusConditionsBarProps) {
   const [expanded, setExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -105,6 +110,16 @@ export function CampusConditionsBar({
             <span className={`conditions-bar__item ${rainToneClass(weather.rainLevel)}`}>
               <Icon name={weather.rainLevel === 'raining' || weather.rainLevel === 'likely' ? 'cloudRain' : 'droplet'} size={13} />
               <span className="m3-mono">{rainCompact}</span>
+            </span>
+          </>
+        )}
+
+        {airQuality && (
+          <>
+            <span className="conditions-bar__sep" aria-hidden="true">·</span>
+            <span className="conditions-bar__item" style={{ color: airQuality.color }}>
+              <Icon name="wind" size={13} />
+              <span className="m3-mono">AQI {airQuality.usAqi}</span>
             </span>
           </>
         )}
@@ -194,6 +209,40 @@ export function CampusConditionsBar({
                   </div>
                 </div>
               </div>
+
+              {airQuality && (
+                <div className="conditions-aqi-card">
+                  <div className="conditions-aqi-card__head">
+                    <div className="conditions-metric__eyebrow">
+                      <Icon name="wind" size={13} />
+                      <span>Air quality</span>
+                    </div>
+                    {onShowAirQualityMap && (
+                      <button
+                        type="button"
+                        className="conditions-aqi-card__btn"
+                        onClick={() => {
+                          onShowAirQualityMap();
+                          setExpanded(false);
+                        }}
+                      >
+                        Show AQI map
+                      </button>
+                    )}
+                  </div>
+                  <div className="conditions-aqi-card__row">
+                    <span className="conditions-metric__val" style={{ color: airQuality.color }}>
+                      US AQI {airQuality.usAqi} · {airQuality.label}
+                    </span>
+                  </div>
+                  <div className="conditions-metric__sub m3-mono">
+                    PM2.5 {airQuality.pm25.toFixed(1)} · PM10 {airQuality.pm10.toFixed(0)} · NO₂ {airQuality.no2.toFixed(0)} µg/m³
+                  </div>
+                  <p className="conditions-popover__advice" style={{ marginTop: 4 }}>
+                    {airQuality.advice}
+                  </p>
+                </div>
+              )}
 
               <p className="conditions-popover__advice">{weather.routeAdvisory}</p>
 

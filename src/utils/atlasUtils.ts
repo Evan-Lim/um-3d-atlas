@@ -99,6 +99,7 @@ export function compareAllModes(
   dest: SearchItem | null,
   stepFree: boolean,
   stops: SearchItem[] = [],
+  scenic = false,
 ): ModeComparison {
   if (!router || !origin || !dest) {
     return { walk: null, bike: null, bus: null, drive: null };
@@ -107,8 +108,8 @@ export function compareAllModes(
     return { walk: null, bike: null, bus: null, drive: null };
   }
   return {
-    walk: router.computeMultiStopRoute(origin, stops, dest, 'walk', { stepFree }),
-    bike: router.computeMultiStopRoute(origin, stops, dest, 'bike', { stepFree: true }),
+    walk: router.computeMultiStopRoute(origin, stops, dest, 'walk', { stepFree, scenic }),
+    bike: router.computeMultiStopRoute(origin, stops, dest, 'bike', { stepFree: true, scenic }),
     bus: router.computeMultiStopRoute(origin, stops, dest, 'bus', { stepFree }),
     drive: router.computeMultiStopRoute(origin, stops, dest, 'drive', { stepFree: false }),
   };
@@ -266,7 +267,8 @@ export type ActivePanel =
   | 'draw'
   | 'layers'
   | 'explore'
-  | 'transit';
+  | 'transit'
+  | 'community';
 
 export const THEME_STORAGE_KEY = 'um-atlas-theme-v1';
 

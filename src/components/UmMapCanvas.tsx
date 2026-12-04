@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import maplibregl, {
   type GeoJSONSource,
+  type ImageSource,
   type LngLatBoundsLike,
   type MapGeoJSONFeature,
   type StyleSpecification,
@@ -9,6 +10,7 @@ import type {
   BuildingProps,
   ComputedRoute,
   CustomRouteAnchor,
+  ElevationGridData,
   FacultyProps,
   MapLayerVisibility,
   PickTarget,
@@ -16,8 +18,23 @@ import type {
   RouteWaypoint,
   UserLocation,
 } from '../types/map';
+import {
+  COMMUNITY_PLACE_CATEGORY_META,
+  REPORT_CATEGORIES,
+  UM_BOUNDS,
+  type CampusAirQualityReport,
+  type CampusReport,
+  type CommunityPlace,
+  type EnvironmentalOverlayMode,
+} from '../types/community';
 import { zoneAccent } from '../theme';
 import { extractTurnArrows, projectPointOntoPolyline } from '../utils/routeTools';
+import {
+  buildElevationReliefOverlay,
+  buildTopographyHillshadeOverlay,
+  generateTopographicContours,
+} from '../utils/terrainOverlays';
+import { buildAirQualityOverlay } from '../utils/airQualityUtils';
 import { attachCartographicProvenance, getAtlasIdentity } from '../utils/atlasProvenance';
 import { createWebglWatermarkLayer, type WebglWatermarkHandle } from '../utils/webglWatermarkLayer';
 
@@ -69,6 +86,12 @@ interface UmMapCanvasProps {
   activeTurnStepIndex?: number;
   drawMode?: boolean;
   customAnchors?: CustomRouteAnchor[];
+  elevationGrid?: ElevationGridData | null;
+  airQuality?: CampusAirQualityReport | null;
+  envOverlay?: EnvironmentalOverlayMode;
+  communityPlaces?: CommunityPlace[];
+  campusReports?: CampusReport[];
+  communityPickMode?: boolean;
   mapCanvasRef?: MutableRefObject<HTMLCanvasElement | null>;
   onAddDrawAnchor?: (coord: [number, number], labelHint?: string) => void;
   onMoveDrawAnchor?: (id: string, coord: [number, number]) => void;
@@ -79,7 +102,10 @@ interface UmMapCanvasProps {
   onSelectBuilding: (b: BuildingProps) => void;
   onSelectRoom: (r: RoomProps) => void;
   onSelectPoi: (id: string) => void;
+  onSelectCommunityPlace?: (place: CommunityPlace) => void;
+  onSelectCampusReport?: (report: CampusReport) => void;
   onPickCoordinate: (coord: [number, number], labelHint?: string) => void;
+  onCommunityPickCoord?: (coord: [number, number], labelHint?: string) => void;
   onCenterChange?: (coord: [number, number]) => void;
 }
 
@@ -479,6 +505,12 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
     activeTurnStepIndex = -1,
     drawMode = false,
     customAnchors = [],
+    elevationGrid = null,
+    airQuality = null,
+    envOverlay = 'none',
+    communityPlaces = [],
+    campusReports = [],
+    communityPickMode = false,
   } = props;
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -530,6 +562,60 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
     () => extractTurnArrows(route, activeTurnStepIndex),
     [route, activeTurnStepIndex],
   );
+
+  const topoContoursGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    if (!elevationGrid) return { type: 'FeatureCollection', features: [] };
+    return generateTopographicContours(elevationGrid, 5, 10);
+  }, [elevationGrid]);
+
+  const communityPlacesGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    return {
+      type: 'FeatureCollection',
+      features: communityPlaces
+        .filter((p) => p.status !== 'rejected')
+        .map((p) => ({
+          type: 'Feature',
+          properties: {
+            id: p.id,
+            name: p.name,
+            category: p.category,
+            categoryLabel: COMMUNITY_PLACE_CATEGORY_META[p.category]?.label ?? 'UM Place',
+            color: COMMUNITY_PLACE_CATEGORY_META[p.category]?.color ?? '#5f6368',
+            status: p.status,
+            isUnverified: p.status === 'unverified',
+            isCatalogSeed: Boolean(p.isCatalogSeed),
+            floorNote: p.floorNote || '',
+          },
+          geometry: {
+            type: 'Point',
+            coordinates: [p.lng, p.lat],
+          },
+        })),
+    };
+  }, [communityPlaces]);
+
+  const campusReportsGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    return {
+      type: 'FeatureCollection',
+      features: campusReports.map((r) => ({
+        type: 'Feature',
+        properties: {
+          id: r.id,
+          title: r.title,
+          category: r.category,
+          categoryLabel: REPORT_CATEGORIES[r.category]?.shortLabel ?? 'Report',
+          color: REPORT_CATEGORIES[r.category]?.color ?? '#d97706',
+          severity: r.severity,
+          isUrgent: r.severity === 'urgent',
+          confirmCount: r.confirmCount,
+        },
+        geometry: {
+          type: 'Point',
+          coordinates: [r.lng, r.lat],
+        },
+      })),
+    };
+  }, [campusReports]);
 
   const applyUserLocation = (map: maplibregl.Map, location: UserLocation | null) => {
     const source = map.getSource('um-user-area') as GeoJSONSource | undefined;
@@ -995,6 +1081,59 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
     );
     setVis(['um-pois-icon'], cur.visibility.pois);
     setVis(['um-faculties-label', 'um-buildings-label', 'um-pois-label', 'um-rooms-label'], cur.visibility.labels);
+
+    // Community places & active campus reports layers
+    setVis(['um-community-places-circle'], cur.visibility.communityPlaces);
+    setVis(['um-community-places-label'], cur.visibility.communityPlaces && cur.visibility.labels);
+    setVis(['um-campus-reports-halo', 'um-campus-reports-circle'], cur.visibility.campusReports);
+    setVis(['um-campus-reports-label'], cur.visibility.campusReports && cur.visibility.labels);
+
+    if (map.getLayer('um-community-places-label')) {
+      map.setPaintProperty('um-community-places-label', 'text-color', dark ? '#e2e8f0' : '#334155');
+      map.setPaintProperty(
+        'um-community-places-label',
+        'text-halo-color',
+        dark ? 'rgba(20, 25, 34, 0.94)' : 'rgba(255, 255, 255, 0.96)',
+      );
+    }
+    if (map.getLayer('um-campus-reports-label')) {
+      map.setPaintProperty('um-campus-reports-label', 'text-color', dark ? '#fde68a' : '#7c2d12');
+      map.setPaintProperty(
+        'um-campus-reports-label',
+        'text-halo-color',
+        dark ? 'rgba(20, 25, 34, 0.94)' : 'rgba(255, 255, 255, 0.96)',
+      );
+    }
+
+    // Environmental overlay visibility & contour contrast
+    const envMode = cur.envOverlay ?? 'none';
+    setVis(['um-env-raster-layer'], envMode !== 'none');
+    setVis(
+      ['um-topo-contours-minor', 'um-topo-contours-major', 'um-topo-contours-label'],
+      envMode === 'topography',
+    );
+    if (map.getLayer('um-topo-contours-minor')) {
+      map.setPaintProperty(
+        'um-topo-contours-minor',
+        'line-color',
+        dark ? 'rgba(203, 213, 225, 0.28)' : 'rgba(102, 74, 46, 0.34)',
+      );
+    }
+    if (map.getLayer('um-topo-contours-major')) {
+      map.setPaintProperty(
+        'um-topo-contours-major',
+        'line-color',
+        dark ? 'rgba(226, 232, 240, 0.62)' : 'rgba(92, 62, 34, 0.72)',
+      );
+    }
+    if (map.getLayer('um-topo-contours-label')) {
+      map.setPaintProperty('um-topo-contours-label', 'text-color', dark ? '#e2e8f0' : '#5c3e22');
+      map.setPaintProperty(
+        'um-topo-contours-label',
+        'text-halo-color',
+        dark ? 'rgba(20, 25, 34, 0.88)' : 'rgba(255, 252, 245, 0.92)',
+      );
+    }
   };
 
   // Initialize MapLibre instance
@@ -1092,6 +1231,29 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       map.addSource('um-drag-preview', {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
+      });
+      map.addSource('um-topo-contours', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+      map.addSource('um-community-places', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+      map.addSource('um-campus-reports', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      });
+      // Transparent 1x1 placeholder PNG for Elevation / Topography Hillshade / AQI raster overlay
+      map.addSource('um-env-raster', {
+        type: 'image',
+        url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+        coordinates: [
+          [UM_BOUNDS.minLng, UM_BOUNDS.maxLat],
+          [UM_BOUNDS.maxLng, UM_BOUNDS.maxLat],
+          [UM_BOUNDS.maxLng, UM_BOUNDS.minLat],
+          [UM_BOUNDS.minLng, UM_BOUNDS.minLat],
+        ],
       });
 
       // 1. Outer campus dimming mask & campus interior ground
@@ -1240,6 +1402,64 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
           'line-color': ZONE_ACCENT_EXPR,
           'line-width': 2.6,
           'line-opacity': 0.98,
+        },
+      });
+
+      // 4b. Environmental raster overlay (Elevation / Topography hillshade / Air Quality) & Contour lines
+      map.addLayer({
+        id: 'um-env-raster-layer',
+        type: 'raster',
+        source: 'um-env-raster',
+        layout: { visibility: 'none' },
+        paint: {
+          'raster-opacity': 0.84,
+          'raster-fade-duration': 180,
+        },
+      });
+
+      map.addLayer({
+        id: 'um-topo-contours-minor',
+        type: 'line',
+        source: 'um-topo-contours',
+        filter: ['!=', ['get', 'isMajor'], true],
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': 'rgba(102, 74, 46, 0.34)',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 13.5, 0.7, 17.5, 1.2],
+        },
+      });
+
+      map.addLayer({
+        id: 'um-topo-contours-major',
+        type: 'line',
+        source: 'um-topo-contours',
+        filter: ['==', ['get', 'isMajor'], true],
+        layout: { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': 'rgba(92, 62, 34, 0.72)',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 13.5, 1.3, 17.5, 2.2],
+        },
+      });
+
+      map.addLayer({
+        id: 'um-topo-contours-label',
+        type: 'symbol',
+        source: 'um-topo-contours',
+        filter: ['==', ['get', 'isMajor'], true],
+        minzoom: 14.3,
+        layout: {
+          visibility: 'none',
+          'symbol-placement': 'line',
+          'symbol-spacing': 260,
+          'text-field': ['get', 'label'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 10,
+          'text-padding': 10,
+        },
+        paint: {
+          'text-color': '#5c3e22',
+          'text-halo-color': 'rgba(255, 252, 245, 0.92)',
+          'text-halo-width': 1.8,
         },
       });
 
@@ -1873,6 +2093,105 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         },
       });
 
+      // 12b. Community UM Places (Verified solid pins + Unverified amber-ring pins)
+      map.addLayer({
+        id: 'um-community-places-circle',
+        type: 'circle',
+        source: 'um-community-places',
+        minzoom: 14.2,
+        paint: {
+          'circle-radius': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            14.2,
+            ['case', ['==', ['get', 'isUnverified'], true], 4.5, 4.0],
+            16.5,
+            ['case', ['==', ['get', 'isUnverified'], true], 6.4, 5.8],
+            18.5,
+            7.4,
+          ],
+          'circle-color': ['coalesce', ['get', 'color'], '#5f6368'],
+          'circle-opacity': ['case', ['==', ['get', 'isUnverified'], true], 0.65, 0.95],
+          'circle-stroke-width': ['case', ['==', ['get', 'isUnverified'], true], 2.4, 1.8],
+          'circle-stroke-color': ['case', ['==', ['get', 'isUnverified'], true], '#f59e0b', '#ffffff'],
+        },
+      });
+
+      map.addLayer({
+        id: 'um-community-places-label',
+        type: 'symbol',
+        source: 'um-community-places',
+        minzoom: 16.0,
+        layout: {
+          'text-field': [
+            'case',
+            ['==', ['get', 'isUnverified'], true],
+            ['concat', ['get', 'name'], ' (?)'],
+            ['get', 'name'],
+          ],
+          'text-size': 10,
+          'text-offset': [0, 1.15],
+          'text-anchor': 'top',
+          'text-max-width': 11,
+          'text-padding': 8,
+          'text-font': ['Noto Sans Regular'],
+          'text-allow-overlap': false,
+        },
+        paint: {
+          'text-color': '#334155',
+          'text-halo-color': 'rgba(255, 255, 255, 0.96)',
+          'text-halo-width': 1.8,
+        },
+      });
+
+      // 12c. Live Crowdsourced Campus Reports
+      map.addLayer({
+        id: 'um-campus-reports-halo',
+        type: 'circle',
+        source: 'um-campus-reports',
+        filter: ['==', ['get', 'isUrgent'], true],
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 11, 17, 16],
+          'circle-color': ['coalesce', ['get', 'color'], '#d97706'],
+          'circle-opacity': 0.24,
+        },
+      });
+
+      map.addLayer({
+        id: 'um-campus-reports-circle',
+        type: 'circle',
+        source: 'um-campus-reports',
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 13.5, 6.2, 16.5, 8.2, 18.5, 9.6],
+          'circle-color': ['coalesce', ['get', 'color'], '#d97706'],
+          'circle-stroke-width': 2.4,
+          'circle-stroke-color': '#ffffff',
+        },
+      });
+
+      map.addLayer({
+        id: 'um-campus-reports-label',
+        type: 'symbol',
+        source: 'um-campus-reports',
+        minzoom: 14.8,
+        layout: {
+          'text-field': ['get', 'title'],
+          'text-size': 10.2,
+          'text-offset': [0, 1.3],
+          'text-anchor': 'top',
+          'text-max-width': 12,
+          'text-padding': 6,
+          'text-font': ['Noto Sans Regular'],
+          'text-allow-overlap': false,
+        },
+        paint: {
+          'text-color': '#7c2d12',
+          'text-halo-color': 'rgba(255, 255, 255, 0.96)',
+          'text-halo-width': 2.0,
+        },
+      });
+
       // Subtle zoom-gated cartographic mapmaker imprint anchored in open campus green margin
       const atlasId = getAtlasIdentity();
       map.addSource('um-carto-mark', {
@@ -1954,8 +2273,12 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
     map.on('move', () => emitCenter(false));
     map.on('moveend', () => emitCenter(true));
 
-    // Interactive cursor + clean hover tooltips (including jogging loops & selected cutaway rooms)
+    // Interactive cursor + clean hover tooltips (including reports, community places, jogging loops & rooms)
     const hoverTargets = [
+      'um-campus-reports-circle',
+      'um-campus-reports-label',
+      'um-community-places-circle',
+      'um-community-places-label',
       'um-room-selected-3d',
       'um-rooms-3d',
       'um-pois-icon',
@@ -2074,7 +2397,7 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
 
       clearDragHandle();
 
-      if (cur.pickTarget) {
+      if (cur.pickTarget || cur.communityPickMode) {
         map.getCanvas().style.cursor = 'crosshair';
         hoverPopup.remove();
         return;
@@ -2091,10 +2414,29 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
 
       const f = feats[0] as MapGeoJSONFeature;
       const p = (f.properties ?? {}) as Record<string, unknown>;
-      const title = String(p.name ?? '');
+      const title = String(p.name ?? p.title ?? '');
       let html = '';
 
-      if (f.layer.id === 'um-rooms-3d' || f.layer.id === 'um-room-selected-3d') {
+      if (f.layer.id === 'um-campus-reports-circle' || f.layer.id === 'um-campus-reports-label') {
+        html = `
+          <div class="map-tip__row">
+            <span class="map-tip__tag">${String(p.categoryLabel ?? 'Report')}</span>
+            <span class="map-tip__meta" style="margin:0">${Number(p.confirmCount ?? 0)} confirmed</span>
+          </div>
+          <div class="map-tip__title">${String(p.title ?? 'Campus report')}</div>
+          <div class="map-tip__meta">Click to view details &amp; confirm</div>
+        `;
+      } else if (f.layer.id === 'um-community-places-circle' || f.layer.id === 'um-community-places-label') {
+        const isUnverified = p.isUnverified === true || p.isUnverified === 'true';
+        html = `
+          <div class="map-tip__row">
+            <span class="map-tip__tag">${String(p.categoryLabel ?? 'UM Place')}</span>
+            <span class="map-tip__meta" style="margin:0">${isUnverified ? 'Unverified' : 'Verified'}</span>
+          </div>
+          <div class="map-tip__title">${title}</div>
+          ${p.floorNote ? `<div class="map-tip__meta">${String(p.floorNote)}</div>` : ''}
+        `;
+      } else if (f.layer.id === 'um-rooms-3d' || f.layer.id === 'um-room-selected-3d') {
         html = `
           <div class="map-tip__title">${title}</div>
           <div class="map-tip__meta">${String(p.floor_label ?? '')} · ${String(p.room_type ?? 'room').replace(/_/g, ' ')}</div>
@@ -2212,6 +2554,21 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         return;
       }
 
+      if (cur.communityPickMode && cur.onCommunityPickCoord) {
+        const clickable = [
+          'um-rooms-3d',
+          'um-pois-icon',
+          'um-pois-label',
+          'um-buildings-3d',
+          'um-building-focus-shell',
+          'um-buildings-label',
+        ].filter((id) => Boolean(map.getLayer(id)));
+        const hits = map.queryRenderedFeatures(e.point, { layers: clickable });
+        const hitName = hits.length > 0 ? String((hits[0].properties as Record<string, unknown>)?.name ?? '') : '';
+        cur.onCommunityPickCoord([e.lngLat.lng, e.lngLat.lat], hitName || undefined);
+        return;
+      }
+
       if (cur.pickTarget) {
         const clickable = [
           'um-rooms-3d',
@@ -2228,6 +2585,10 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       }
 
       const priorityLayers = [
+        'um-campus-reports-circle',
+        'um-campus-reports-label',
+        'um-community-places-circle',
+        'um-community-places-label',
         'um-room-selected-3d',
         'um-rooms-3d',
         'um-pois-icon',
@@ -2246,7 +2607,17 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
       const top = feats[0] as MapGeoJSONFeature;
       const raw = (top.properties ?? {}) as Record<string, unknown>;
 
-      if (top.layer.id === 'um-rooms-3d' || top.layer.id === 'um-room-selected-3d') {
+      if (top.layer.id === 'um-campus-reports-circle' || top.layer.id === 'um-campus-reports-label') {
+        const foundReport = cur.campusReports?.find((r) => r.id === String(raw.id ?? ''));
+        if (foundReport && cur.onSelectCampusReport) {
+          cur.onSelectCampusReport(foundReport);
+        }
+      } else if (top.layer.id === 'um-community-places-circle' || top.layer.id === 'um-community-places-label') {
+        const foundPlace = cur.communityPlaces?.find((pl) => pl.id === String(raw.id ?? ''));
+        if (foundPlace && cur.onSelectCommunityPlace) {
+          cur.onSelectCommunityPlace(foundPlace);
+        }
+      } else if (top.layer.id === 'um-rooms-3d' || top.layer.id === 'um-room-selected-3d') {
         cur.onSelectRoom(toRoomProps(raw));
       } else if (top.layer.id === 'um-pois-icon' || top.layer.id === 'um-pois-label') {
         cur.onSelectPoi(String(raw.id ?? ''));
@@ -2306,8 +2677,61 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
     highlightedTransitId,
     route,
     liveNavActive,
+    envOverlay,
     mapReadySeq,
   ]);
+
+  // Sync Elevation / Topography hillshade + contour lines / Air Quality spatial overlay
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+
+    const contourSrc = map.getSource('um-topo-contours') as GeoJSONSource | undefined;
+    if (contourSrc) {
+      contourSrc.setData(topoContoursGeoJson);
+    }
+
+    const rasterSrc = map.getSource('um-env-raster') as ImageSource | undefined;
+    if (!rasterSrc) return;
+
+    if (envOverlay === 'elevation' && elevationGrid) {
+      const bundle = buildElevationReliefOverlay(elevationGrid, darkMode);
+      if (bundle) {
+        rasterSrc.updateImage({ url: bundle.url, coordinates: bundle.coordinates });
+      }
+    } else if (envOverlay === 'topography' && elevationGrid) {
+      const bundle = buildTopographyHillshadeOverlay(elevationGrid, darkMode);
+      if (bundle) {
+        rasterSrc.updateImage({ url: bundle.url, coordinates: bundle.coordinates });
+      }
+    } else if (envOverlay === 'air-quality' && airQuality) {
+      const bounds = elevationGrid
+        ? {
+            minLon: elevationGrid.minLon,
+            maxLon: elevationGrid.maxLon,
+            minLat: elevationGrid.minLat,
+            maxLat: elevationGrid.maxLat,
+          }
+        : {
+            minLon: UM_BOUNDS.minLng,
+            maxLon: UM_BOUNDS.maxLng,
+            minLat: UM_BOUNDS.minLat,
+            maxLat: UM_BOUNDS.maxLat,
+          };
+      const bundle = buildAirQualityOverlay(airQuality, bounds, darkMode);
+      if (bundle) {
+        rasterSrc.updateImage({ url: bundle.url, coordinates: bundle.coordinates });
+      }
+    }
+  }, [envOverlay, elevationGrid, airQuality, darkMode, topoContoursGeoJson, mapReadySeq]);
+
+  // Sync Community Places & Active Campus Reports GeoJSON sources
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !readyRef.current) return;
+    (map.getSource('um-community-places') as GeoJSONSource | undefined)?.setData(communityPlacesGeoJson);
+    (map.getSource('um-campus-reports') as GeoJSONSource | undefined)?.setData(campusReportsGeoJson);
+  }, [communityPlacesGeoJson, campusReportsGeoJson, mapReadySeq]);
 
   // Sync active route line, road turning arrows & A / 1..N / B pins (or draggable custom anchors)
   useEffect(() => {
@@ -2513,18 +2937,20 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
-      {(pickTarget || drawMode) && (
+      {(pickTarget || drawMode || communityPickMode) && (
         <div className="pick-hint">
           <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 999, background: 'var(--primary)' }} />
-          {drawMode
-            ? customAnchors.length < 2
-              ? 'Click the map to add route points'
-              : 'Click to extend · Drag pins or drag the route line to snap'
-            : pickTarget === 'origin'
-              ? 'Select a starting point'
-              : pickTarget === 'destination'
-                ? 'Select a destination'
-                : 'Select a stop on the map'}
+          {communityPickMode
+            ? 'Tap anywhere inside UM to place your pin'
+            : drawMode
+              ? customAnchors.length < 2
+                ? 'Click the map to add route points'
+                : 'Click to extend · Drag pins or drag the route line to snap'
+              : pickTarget === 'origin'
+                ? 'Select a starting point'
+                : pickTarget === 'destination'
+                  ? 'Select a destination'
+                  : 'Select a stop on the map'}
         </div>
       )}
     </div>

@@ -18,6 +18,8 @@ import type {
   SearchItem,
 } from '../types/map';
 
+import { buildGoogleMapsDirectionsUrl } from '../utils/googleMapsBridge';
+
 interface DirectionsPanelProps {
   open: boolean;
   navActive: boolean;
@@ -28,6 +30,7 @@ interface DirectionsPanelProps {
   destination: SearchItem | null;
   mode: RouteMode;
   stepFree: boolean;
+  scenicRoute: boolean;
   route: ComputedRoute | null;
   routeName: string;
   elevationProfile: RouteElevationProfile | null;
@@ -50,6 +53,7 @@ interface DirectionsPanelProps {
   onSwap: () => void;
   onChangeMode: (mode: RouteMode) => void;
   onToggleStepFree: (enabled: boolean) => void;
+  onToggleScenic: (enabled: boolean) => void;
   onTogglePickTarget: (target: Exclude<PickTarget, null>) => void;
   onStartNavigation: () => void;
   onOpenOverview: () => void;
@@ -220,6 +224,7 @@ export function DirectionsPanel({
   destination,
   mode,
   stepFree,
+  scenicRoute,
   route,
   routeName,
   elevationProfile,
@@ -242,6 +247,7 @@ export function DirectionsPanel({
   onSwap,
   onChangeMode,
   onToggleStepFree,
+  onToggleScenic,
   onTogglePickTarget,
   onStartNavigation,
   onOpenOverview,
@@ -406,7 +412,45 @@ export function DirectionsPanel({
           })}
         </div>
 
-        {(mode === 'walk' || mode === 'bus') && (
+        {(mode === 'walk' || mode === 'bike') && (
+          <div className="directions-style-row">
+            <div className="m3-segmented m3-segmented--compact" role="group" aria-label="Route style">
+              <button
+                type="button"
+                className={`m3-segmented__item${!scenicRoute ? ' is-active' : ''}`}
+                onClick={() => onToggleScenic(false)}
+              >
+                Direct
+              </button>
+              <button
+                type="button"
+                className={`m3-segmented__item${scenicRoute ? ' is-active' : ''}`}
+                onClick={() => onToggleScenic(true)}
+                title="Meandering green route favouring Tasik Varsiti, parks, and shaded loops"
+              >
+                <Icon name="leaf" size={13} />
+                Scenic
+              </button>
+            </div>
+            {mode === 'walk' && (
+              <label className="m3-switch" style={{ padding: '0 2px', flexShrink: 0 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                  <Icon name="accessible" size={14} />
+                  Step-free
+                </span>
+                <input
+                  type="checkbox"
+                  checked={stepFree}
+                  onChange={(e) => onToggleStepFree(e.target.checked)}
+                  aria-label="Avoid stairs"
+                />
+                <span className="m3-switch__track" />
+              </label>
+            )}
+          </div>
+        )}
+
+        {mode === 'bus' && (
           <label className="m3-switch" style={{ padding: '2px 4px' }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
               <Icon name="accessible" size={15} />
@@ -425,7 +469,11 @@ export function DirectionsPanel({
         {mode === 'bike' && (
           <p className="m3-meta-line" style={{ padding: '0 4px', fontSize: 11.5 }}>
             <Icon name="bike" size={13} />
-            <span>Prefers campus roads &amp; paved paths · avoids stairs</span>
+            <span>
+              {scenicRoute
+                ? 'Scenic cycling loop via parks, lake & shaded trails · stair-free'
+                : 'Prefers campus roads & paved paths · avoids stairs'}
+            </span>
           </p>
         )}
 
@@ -676,6 +724,18 @@ export function DirectionsPanel({
                       <span>Stair-free cycling</span>
                     </>
                   )}
+                  {route.scenicUsed && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <Icon name="leaf" size={11} />
+                        Scenic
+                        {typeof route.greenPathPct === 'number' && route.greenPathPct > 0
+                          ? ` (${route.greenPathPct}% green)`
+                          : ''}
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -713,6 +773,16 @@ export function DirectionsPanel({
                   <Icon name="share" size={14} />
                   Share
                 </button>
+                <a
+                  className="m3-icon-btn m3-icon-btn--sm m3-btn--outlined"
+                  href={buildGoogleMapsDirectionsUrl(origin.center, destination.center, mode)}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open this trip in Google Maps"
+                  aria-label="Open this trip in Google Maps"
+                >
+                  <Icon name="external" size={14} />
+                </a>
               </div>
 
               {!canStartLiveNav && (

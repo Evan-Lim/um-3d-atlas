@@ -3,6 +3,12 @@ import { Icon } from './Icon';
 import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
 import { zoneAccent, zoneKindLabel } from '../theme';
 import { findNearbyStops } from '../utils/atlasUtils';
+import { distMeters } from '../routing/pathfinder';
+import {
+  buildGoogleMapsPlaceUrl,
+  buildGoogleStreetViewUrl,
+} from '../utils/googleMapsBridge';
+import { REPORT_CATEGORIES, type CampusReport } from '../types/community';
 import type { BuildingProps, FacultyProps, RoomProps, SearchItem, TransitRoute } from '../types/map';
 
 interface InspectorPanelProps {
@@ -13,11 +19,14 @@ interface InspectorPanelProps {
   facultyBuildings: BuildingProps[];
   buildingRooms: RoomProps[];
   transitRoutes: TransitRoute[];
+  activeReports?: CampusReport[];
   activeFloor: number | 'all';
   xrayEnabled: boolean;
   isSaved: boolean;
   onToggleSave: () => void;
   onSharePlace: () => void;
+  onReportIssue?: (target: { placeKey: string; placeName: string; coord: [number, number] }) => void;
+  onOpenReport?: (report: CampusReport) => void;
   onHighlightTransitRoute: (routeId: string) => void;
   onToggleXray: () => void;
   onSelectBuilding: (b: BuildingProps) => void;
@@ -37,6 +46,7 @@ const POI_KIND_LABEL: Record<string, string> = {
   rail_station: 'Transit station',
   gate: 'Campus gate',
   point: 'Map point',
+  community_place: 'UM Place',
 };
 
 export function InspectorPanel({
@@ -47,11 +57,14 @@ export function InspectorPanel({
   facultyBuildings,
   buildingRooms,
   transitRoutes,
+  activeReports = [],
   activeFloor,
   xrayEnabled,
   isSaved,
   onToggleSave,
   onSharePlace,
+  onReportIssue,
+  onOpenReport,
   onHighlightTransitRoute,
   onToggleXray,
   onSelectBuilding,
@@ -82,6 +95,27 @@ export function InspectorPanel({
     if (!targetCoord || poi?.kind === 'bus_stop') return [];
     return findNearbyStops(targetCoord, transitRoutes, 680, 3);
   }, [targetCoord, transitRoutes, poi?.kind]);
+
+  const activePlaceKey = room
+    ? `room:${room.id}`
+    : building
+      ? `building:${building.id}`
+      : poi
+        ? `${poi.kind}:${poi.id}`
+        : faculty
+          ? `faculty:${faculty.id}`
+          : '';
+
+  const nearbyReports = useMemo(() => {
+    if (!targetCoord || activeReports.length === 0) return [];
+    return activeReports
+      .filter(
+        (r) =>
+          (activePlaceKey && r.targetPlaceKey === activePlaceKey) ||
+          distMeters(targetCoord, [r.lng, r.lat]) <= 130,
+      )
+      .slice(0, 3);
+  }, [targetCoord, activeReports, activePlaceKey]);
 
   if (!faculty && !building && !room && !poi) return null;
 
@@ -276,6 +310,45 @@ export function InspectorPanel({
           <Icon name="share" size={16} />
         </button>
       </div>
+
+      {targetCoord && (
+        <div className="inspector__ext-row">
+          <a
+            className="inspector__ext-link"
+            href={poi?.sourceUrl || buildGoogleMapsPlaceUrl(targetCoord, title)}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <Icon name="external" size={13} />
+            Google Maps
+          </a>
+          <a
+            className="inspector__ext-link"
+            href={buildGoogleStreetViewUrl(targetCoord)}
+            target="_blank"
+            rel="noreferrer"
+          >
+            <Icon name="streetView" size={13} />
+            Street View
+          </a>
+          {onReportIssue && (
+            <button
+              type="button"
+              className="inspector__ext-link"
+              onClick={() =>
+                onReportIssue({
+                  placeKey: activePlaceKey,
+                  placeName: title,
+                  coord: targetCoord,
+                })
+              }
+            >
+              <Icon name="alert" size={13} />
+              Report issue
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="inspector__scroll m3-scroll">
         {building?.has_rooms && (
@@ -516,6 +589,23 @@ export function InspectorPanel({
 
         {poi && (
           <>
+            {poi.kind === 'community_place' && (
+              <div className="m3-meta-line">
+                <span
+                  className={
+                    poi.communityStatus === 'unverified'
+                      ? 'community-unverified-text'
+                      : 'community-verified-text'
+                  }
+                >
+                  {poi.communityStatus === 'unverified'
+                    ? 'Unverified community pin · Pending admin review'
+                    : poi.isCatalogSeed
+                      ? 'Verified UM campus catalog'
+                      : 'Verified community place'}
+                </span>
+              </div>
+            )}
             <div className="zone-description">
               <p>{poi.subtitle}</p>
             </div>
@@ -594,6 +684,40 @@ export function InspectorPanel({
                   <Icon name="directions" size={14} />
                 </button>
               </div>
+            ))}
+          </div>
+        )}
+        {nearbyReports.length > 0 && (
+          <div className="section">
+            <div className="section__title">
+              <span>Live Campus Reports Nearby</span>
+              <span className="m3-mono" style={{ fontWeight: 400 }}>
+                {nearbyReports.length}
+              </span>
+            </div>
+            {nearbyReports.map((rep) => (
+              <button
+                key={rep.id}
+                type="button"
+                className="zone-building"
+                onClick={() => onOpenReport?.(rep)}
+              >
+                <span
+                  className="room-row__icon"
+                  style={{ background: REPORT_CATEGORIES[rep.category].color, color: '#fff' }}
+                >
+                  <Icon name="alert" size={14} />
+                </span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span className="zone-building__title" style={{ display: 'block' }}>
+                    {rep.title}
+                  </span>
+                  <span className="zone-building__meta" style={{ display: 'block' }}>
+                    {REPORT_CATEGORIES[rep.category].shortLabel} · {rep.confirmCount} confirmed
+                  </span>
+                </span>
+                <Icon name="chevronRight" size={14} />
+              </button>
             ))}
           </div>
         )}

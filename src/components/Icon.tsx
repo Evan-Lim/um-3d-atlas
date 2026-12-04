@@ -65,7 +65,14 @@ export type IconName =
   | 'loop'
   | 'chevronLeft'
   | 'magnet'
-  | 'image';
+  | 'image'
+  | 'alert'
+  | 'leaf'
+  | 'wind'
+  | 'community'
+  | 'upload'
+  | 'shield'
+  | 'streetView';
 
 const PATHS: Record<IconName, ReactNode> = {
   search: (
@@ -413,6 +420,53 @@ const PATHS: Record<IconName, ReactNode> = {
       <circle cx="9" cy="9.5" r="1.5" />
       <path d="m20.5 15.5-4.5-4.5-6.5 6.5" />
       <path d="m12.5 14.5-2.5-2.5-5 5" />
+    </>
+  ),
+  alert: (
+    <>
+      <path d="M12 3.8 2.8 19.6a1.1 1.1 0 0 0 .95 1.65h16.5a1.1 1.1 0 0 0 .95-1.65L12 3.8Z" />
+      <path d="M12 9.5v4.5" />
+      <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none" />
+    </>
+  ),
+  leaf: (
+    <>
+      <path d="M19.5 4.5C13 4.5 7 8 5.2 14.2c-.6 2.1-.2 4.3 1.4 5.2 1.6.9 3.8.5 5.4-.5 5.2-3.2 7.8-8.2 7.5-14.4Z" />
+      <path d="M5 19.5c2.8-3.4 6.4-6.6 11-9.2" />
+    </>
+  ),
+  wind: (
+    <>
+      <path d="M3 8.5h11.2a2.5 2.5 0 1 0-2.4-3.2" />
+      <path d="M3 12.5h15a2.6 2.6 0 1 1-2.5 3.3" />
+      <path d="M3 16.5h7.8a2.2 2.2 0 1 1-2.1 2.8" />
+    </>
+  ),
+  community: (
+    <>
+      <circle cx="9" cy="8.5" r="3" />
+      <path d="M3.5 19.2a5.5 5.5 0 0 1 11 0" />
+      <circle cx="16.8" cy="9.5" r="2.3" />
+      <path d="M16.2 14.2a4.6 4.6 0 0 1 4.6 5" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M12 15.5V4.5M7.5 9l4.5-4.5L16.5 9" />
+      <path d="M4 18.5h16" />
+    </>
+  ),
+  shield: (
+    <>
+      <path d="M12 3.2 5 6.2v5.4c0 4.6 3 8.2 7 9.4 4-1.2 7-4.8 7-9.4V6.2l-7-3Z" />
+      <path d="m9 12.2 2.2 2.2 4-4.2" />
+    </>
+  ),
+  streetView: (
+    <>
+      <circle cx="12" cy="6.2" r="2.5" />
+      <path d="M8.5 15.2v-3.5a2.5 2.5 0 0 1 2.5-2.5h2a2.5 2.5 0 0 1 2.5 2.5v3.5" />
+      <ellipse cx="12" cy="18.2" rx="7.5" ry="2.4" />
     </>
   ),
 };

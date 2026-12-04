@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Icon } from './components/Icon';
 import { CampusConditionsBar } from './components/CampusConditionsBar';
+import { CommunityHubSheet, type CommunityReportPrefill } from './components/CommunityHubSheet';
 import { CustomRoutePanel } from './components/CustomRoutePanel';
 import { DirectionsPanel } from './components/DirectionsPanel';
+import { EnvironmentalMapLegend } from './components/EnvironmentalMapLegend';
+import { FirebaseErrorBoundary } from './components/FirebaseErrorBoundary';
 import { FloorControls } from './components/FloorControls';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LayerControls } from './components/LayerControls';
@@ -18,6 +22,18 @@ import { type CameraCommand, UmMapCanvas, type UmContextBundle } from './compone
 import { CampusRouter, distMeters } from './routing/pathfinder';
 import { applyZonePalette, zoneKindLabel } from './theme';
 import {
+  auth,
+  isAtlasAdminUser,
+  signInWithGoogleAccount as signInWithGoogle,
+  signOutAccount as signOutAtlas,
+  testFirestoreConnection,
+} from './firebase/firebase';
+import {
+  isReportCurrentlyActive,
+  subscribeCampusReports,
+  subscribeCommunityPlaces,
+} from './firebase/communityService';
+import {
   computeRemainingElevation,
   computeRouteElevationProfile,
   sampleElevation,
@@ -26,6 +42,17 @@ import {
   buildDiurnalFallbackWeather,
   fetchCampusWeather,
 } from './utils/weatherUtils';
+import {
+  buildFallbackAirQualityReport,
+  fetchCampusAirQuality,
+} from './utils/airQualityUtils';
+import {
+  COMMUNITY_PLACE_CATEGORY_META,
+  type CampusAirQualityReport,
+  type CampusReport,
+  type CommunityPlace,
+  type EnvironmentalOverlayMode,
+} from './types/community';
 import {
   computeCustomRoute,
   decodeCustomAnchors,
@@ -168,15 +195,56 @@ export function App() {
   const [joggingGeo, setJoggingGeo] = useState<GeoJSON.FeatureCollection>(EMPTY_FC);
   const [transitData, setTransitData] = useState<TransitData>(EMPTY_TRANSIT);
   const [elevationGrid, setElevationGrid] = useState<ElevationGridData | null>(null);
-  const [searchItems, setSearchItems] = useState<SearchItem[]>([]);
+  const [baseSearchItems, setBaseSearchItems] = useState<SearchItem[]>([]);
+  const [catalogPlaces, setCatalogPlaces] = useState<CommunityPlace[]>([]);
+  const [liveCommunityPlaces, setLiveCommunityPlaces] = useState<CommunityPlace[]>([]);
+  const [campusReports, setCampusReports] = useState<CampusReport[]>([]);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
   const [graphStats, setGraphStats] = useState({ nodes: 0, edges: 0 });
   const [mapCenterCoord, setMapCenterCoord] = useState<[number, number]>(UM_CENTER);
   const [campusWeather, setCampusWeather] = useState<CampusWeatherReport>(() =>
     buildDiurnalFallbackWeather(),
   );
+  const [campusAirQuality, setCampusAirQuality] = useState<CampusAirQualityReport>(() =>
+    buildFallbackAirQualityReport(),
+  );
   const [weatherLoading, setWeatherLoading] = useState(false);
   const routerRef = useRef<CampusRouter | null>(null);
   const appliedUrlRef = useRef(false);
+
+  const isAdmin = useMemo(() => isAtlasAdminUser(authUser), [authUser]);
+
+  const activeCampusReports = useMemo(
+    () => campusReports.filter((r) => isReportCurrentlyActive(r)),
+    [campusReports],
+  );
+
+  const allCommunityPlaces = useMemo<CommunityPlace[]>(() => {
+    const visibleLive = liveCommunityPlaces.filter((p) => p.status !== 'rejected');
+    return [...visibleLive, ...catalogPlaces];
+  }, [liveCommunityPlaces, catalogPlaces]);
+
+  const searchItems = useMemo<SearchItem[]>(() => {
+    if (allCommunityPlaces.length === 0) return baseSearchItems;
+    const communitySearchItems: SearchItem[] = allCommunityPlaces.map((pl) => {
+      const catLabel = COMMUNITY_PLACE_CATEGORY_META[pl.category]?.label ?? 'UM Place';
+      return {
+        id: pl.id,
+        kind: 'community_place',
+        title: pl.name,
+        subtitle: [catLabel, pl.floorNote || pl.description].filter(Boolean).join(' · '),
+        keywords: `${pl.name} ${catLabel} ${pl.category} ${pl.description} ${pl.floorNote} community place`.toLowerCase(),
+        center: [pl.lng, pl.lat],
+        entrance_node: -1,
+        category: pl.category,
+        communityStatus: pl.status === 'verified' ? 'verified' : 'unverified',
+        sourceUrl: pl.sourceUrl || undefined,
+        isCatalogSeed: pl.isCatalogSeed,
+      };
+    });
+    return [...baseSearchItems, ...communitySearchItems];
+  }, [baseSearchItems, allCommunityPlaces]);
 
   // Theme (Light / Dark) — persisted reliably across reloads
   const [darkMode, setDarkMode] = useState<boolean>(() => readPersistedDarkMode());
@@ -209,11 +277,13 @@ export function App() {
 
   const togglePanel = useCallback((target: Exclude<ActivePanel, 'none'>) => {
     setPickTarget(null);
+    setCommunityPickMode(false);
     setActivePanel((prev) => resolvePanelToggle(prev, target));
   }, []);
 
   const closeActivePanel = useCallback(() => {
     setPickTarget(null);
+    setCommunityPickMode(false);
     setActivePanel('none');
   }, []);
 
@@ -266,7 +336,20 @@ export function App() {
     buildings3d: true,
     pois: true,
     labels: true,
+    communityPlaces: true,
+    campusReports: true,
   });
+
+  // Environmental map overlay mode (Standard | Elevation | Topography | Air Quality)
+  const [envOverlay, setEnvOverlay] = useState<EnvironmentalOverlayMode>('none');
+
+  // Community Hub pin-pick & prefill state
+  const [communityPickMode, setCommunityPickMode] = useState(false);
+  const [communityPickedCoord, setCommunityPickedCoord] = useState<[number, number] | null>(null);
+  const [communityPickedHint, setCommunityPickedHint] = useState<string | undefined>(undefined);
+  const [prefillReport, setPrefillReport] = useState<CommunityReportPrefill | null>(null);
+  const [focusReportId, setFocusReportId] = useState<string | null>(null);
+  const prefillSeqRef = useRef(0);
 
   // Google-Maps-style top filter chip (synced with quick-jump rail)
   const [activeChip, setActiveChip] = useState<SearchFilterChip>('all');
@@ -278,6 +361,7 @@ export function App() {
   // Directions state: Walk is default (with stepFree disabled by default), Bike 2nd, Bus 3rd, Drive 4th
   const [routeMode, setRouteMode] = useState<RouteMode>('walk');
   const [stepFree, setStepFree] = useState(false);
+  const [scenicRoute, setScenicRoute] = useState(false);
   const [originItem, setOriginItem] = useState<SearchItem | null>(null);
   const [routeStops, setRouteStops] = useState<RouteStopSlot[]>([]);
   const [destItem, setDestItem] = useState<SearchItem | null>(null);
@@ -313,6 +397,7 @@ export function App() {
   const directionsOpen = activePanel === 'directions';
   const drawOpen = activePanel === 'draw';
   const layersOpen = activePanel === 'layers';
+  const communityOpen = activePanel === 'community';
 
   // Camera command
   const [cameraCmd, setCameraCmd] = useState<CameraCommand | null>(null);
@@ -427,6 +512,7 @@ export function App() {
           idxRes,
           jogRes,
           elevRes,
+          catalogRes,
         ] = await Promise.all([
           fetch(`./data/um_boundary.geojson?v=${v}`),
           fetch(`./data/um_faculties.geojson?v=${v}`),
@@ -438,6 +524,7 @@ export function App() {
           fetch(`./data/um_search_index.json?v=${v}`),
           fetch(`./data/um_jogging.geojson?v=${v}`).catch(() => null),
           fetch(`./data/um_elevation.json?v=${v}`).catch(() => null),
+          fetch(`./data/um_places_catalog.json?v=${v}`).catch(() => null),
         ]);
 
         if (
@@ -453,7 +540,7 @@ export function App() {
           throw new Error('Failed to load UM campus dataset files');
         }
 
-        const [bJson, fJson, buJson, rJson, cJson, gJson, tJson, sJson, jJson, eJson] = (await Promise.all([
+        const [bJson, fJson, buJson, rJson, cJson, gJson, tJson, sJson, jJson, eJson, catJson] = (await Promise.all([
           boundaryRes.json(),
           facRes.json(),
           bldRes.json(),
@@ -464,6 +551,7 @@ export function App() {
           idxRes.json(),
           jogRes && jogRes.ok ? jogRes.json() : Promise.resolve(EMPTY_FC),
           elevRes && elevRes.ok ? elevRes.json() : Promise.resolve(null),
+          catalogRes && catalogRes.ok ? catalogRes.json() : Promise.resolve([]),
         ])) as [
           GeoJSON.FeatureCollection,
           GeoJSON.FeatureCollection,
@@ -475,6 +563,7 @@ export function App() {
           SearchItem[],
           GeoJSON.FeatureCollection,
           ElevationGridData | null,
+          CommunityPlace[],
         ];
 
         if (cancelled) return;
@@ -523,9 +612,14 @@ export function App() {
         setJoggingGeo(jJson);
         setTransitData(tJson);
         setElevationGrid(eJson);
-        setSearchItems(sJson);
+        setBaseSearchItems(sJson);
+        setCatalogPlaces(Array.isArray(catJson) ? catJson : []);
         setGraphStats({ nodes: gJson.nodes.length, edges: gJson.edges.length });
-        routerRef.current = new CampusRouter(gJson, tJson);
+        routerRef.current = new CampusRouter(gJson, tJson, {
+          parks: ctxBundle.parks,
+          water: ctxBundle.water,
+          jogging: jJson,
+        });
 
         // Sensible default origin near UM Main Entrance for quick route testing
         const defaultOrigin =
@@ -549,14 +643,70 @@ export function App() {
     };
   }, []);
 
-  // Fetch live Open-Meteo campus weather on mount + every 15 minutes
+  // Firebase Auth listener + live Firestore subscriptions for community reports & UM places
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsubAuth = onAuthStateChanged(auth, (u) => {
+      setAuthUser(u);
+    });
+    return () => {
+      unsubAuth();
+    };
+  }, []);
+
+  useEffect(() => {
+    const unsubReports = subscribeCampusReports(
+      (items) => setCampusReports(items),
+      (err) => console.warn('Campus reports stream warning:', err.message),
+    );
+    const unsubPlaces = subscribeCommunityPlaces(
+      isAdmin,
+      (items) => setLiveCommunityPlaces(items),
+      (err) => console.warn('Community places stream warning:', err.message),
+    );
+    return () => {
+      unsubReports();
+      unsubPlaces();
+    };
+  }, [isAdmin]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      const signedIn = await signInWithGoogle();
+      setLocationNotice(`Signed in as ${signedIn.displayName || signedIn.email || 'UM Student'}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sign-in cancelled';
+      if (!/popup-closed|cancelled/i.test(msg)) {
+        setLocationNotice('Could not complete Google sign-in. Allow popups and try again.');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await signOutAtlas();
+      setLocationNotice('Signed out');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  // Fetch live Open-Meteo campus weather + air quality on mount & every 15 minutes
   const refreshCampusWeather = useCallback(async (signal?: AbortSignal) => {
     setWeatherLoading(true);
     try {
-      const report = await fetchCampusWeather(signal);
+      const [report, aqiReport] = await Promise.all([
+        fetchCampusWeather(signal),
+        fetchCampusAirQuality(signal),
+      ]);
       setCampusWeather(report);
+      setCampusAirQuality(aqiReport);
     } catch {
-      // Ignore abort; network errors are handled with KL diurnal fallback inside fetchCampusWeather
+      // Ignore abort; network errors are handled with KL diurnal/AQI fallbacks
     } finally {
       setWeatherLoading(false);
     }
@@ -649,12 +799,15 @@ export function App() {
     }));
   }, [filledStops]);
 
-  // Compute active standard Directions route whenever origin/stops/dest/mode/stepFree change
+  // Compute active standard Directions route whenever origin/stops/dest/mode/stepFree/scenic change
   const computedRoute = useMemo<ComputedRoute | null>(() => {
     if (!routerRef.current || !originItem || !destItem) return null;
     if (filledStops.length === 0 && originItem.id === destItem.id && originItem.kind === destItem.kind) return null;
-    return routerRef.current.computeMultiStopRoute(originItem, filledStops, destItem, routeMode, { stepFree });
-  }, [originItem, filledStops, destItem, routeMode, stepFree, loading]);
+    return routerRef.current.computeMultiStopRoute(originItem, filledStops, destItem, routeMode, {
+      stepFree,
+      scenic: scenicRoute,
+    });
+  }, [originItem, filledStops, destItem, routeMode, stepFree, scenicRoute, loading]);
 
   // Compute active Custom Drawn Route whenever anchors/mode/snap change
   const customComputedRoute = useMemo<ComputedRoute | null>(() => {
@@ -695,8 +848,8 @@ export function App() {
 
   // Multi-modal comparison across Walk, Bike, Bus, and Drive
   const modeComparison = useMemo(() => {
-    return compareAllModes(routerRef.current, originItem, destItem, stepFree, filledStops);
-  }, [originItem, filledStops, destItem, stepFree, loading]);
+    return compareAllModes(routerRef.current, originItem, destItem, stepFree, filledStops, scenicRoute);
+  }, [originItem, filledStops, destItem, stepFree, scenicRoute, loading]);
 
   // Route elevation profiles (gain/drop, interactive SVG chart, steep-hill step tags)
   const routeElevationProfile = useMemo(
@@ -1378,13 +1531,67 @@ export function App() {
           searchItems.find(
             (i) =>
               i.id === target.id &&
-              (i.kind === 'rail_station' || i.kind === 'bus_stop' || i.kind === 'gate' || i.kind === 'point'),
+              (i.kind === 'rail_station' ||
+                i.kind === 'bus_stop' ||
+                i.kind === 'gate' ||
+                i.kind === 'point' ||
+                i.kind === 'community_place'),
           ) ?? null
         );
       }
       return searchItemByKey.get(`${target.kind}:${target.id}`) ?? null;
     },
     [searchItems, searchItemByKey],
+  );
+
+  const handleSelectCommunityPlace = useCallback(
+    (place: CommunityPlace) => {
+      const catLabel = COMMUNITY_PLACE_CATEGORY_META[place.category]?.label ?? 'UM Place';
+      const item: SearchItem = {
+        id: place.id,
+        kind: 'community_place',
+        title: place.name,
+        subtitle: [catLabel, place.floorNote || place.description].filter(Boolean).join(' · '),
+        keywords: `${place.name} ${catLabel} ${place.description}`,
+        center: [place.lng, place.lat],
+        entrance_node: -1,
+        category: place.category,
+        communityStatus: place.status === 'verified' ? 'verified' : 'unverified',
+        sourceUrl: place.sourceUrl || undefined,
+        isCatalogSeed: place.isCatalogSeed,
+      };
+      setActiveFaculty(null);
+      setActiveBuilding(null);
+      setActiveRoom(null);
+      setActivePoi(item);
+      setActivePanel('inspector');
+      recordRecentKey(`community_place:${place.id}`);
+      sendCamera({ center: [place.lng, place.lat], zoom: 17.8, pitch: 52 });
+    },
+    [recordRecentKey, sendCamera],
+  );
+
+  const handleSelectCampusReport = useCallback(
+    (report: CampusReport) => {
+      setFocusReportId(report.id);
+      setActivePanel('community');
+      sendCamera({ center: [report.lng, report.lat], zoom: 17.6, pitch: 50 });
+    },
+    [sendCamera],
+  );
+
+  const handleReportIssueFromInspector = useCallback(
+    (target: { placeKey: string; placeName: string; coord: [number, number] }) => {
+      prefillSeqRef.current += 1;
+      setPrefillReport({
+        seq: prefillSeqRef.current,
+        targetPlaceKey: target.placeKey,
+        targetPlaceName: target.placeName,
+        coord: target.coord,
+      });
+      setActivePanel('community');
+    },
+    [],
   );
 
   const handleNavigateTo = useCallback(
@@ -1943,7 +2150,7 @@ export function App() {
 
   const hasInspectorSelection = Boolean(activeFaculty || activeBuilding || activeRoom || activePoi);
   const inspectorOpen = activePanel === 'inspector' && hasInspectorSelection;
-  const hasLeftSheet = inspectorOpen || savedSheetOpen || layersOpen;
+  const hasLeftSheet = inspectorOpen || savedSheetOpen || layersOpen || communityOpen;
   const floorOffset = directionsOpen || drawOpen || hasLeftSheet ? 524 : 104;
 
   const openDirections = useCallback(() => {
@@ -2006,7 +2213,7 @@ export function App() {
   }, [userLocation, requestUserLocation]);
 
   const bannerInfo = useMemo(() => {
-    if (navActive || overviewActive || directionsOpen || drawOpen || layersOpen || savedSheetOpen) return null;
+    if (navActive || overviewActive || directionsOpen || drawOpen || layersOpen || savedSheetOpen || communityOpen) return null;
     if (activeRoom) {
       return {
         code: activeFaculty?.code ?? 'RM',
@@ -2037,7 +2244,7 @@ export function App() {
       return { code: undefined, accent: undefined, title: activePoi.title, subtitle: activePoi.subtitle };
     }
     return null;
-  }, [navActive, overviewActive, directionsOpen, drawOpen, layersOpen, savedSheetOpen, activeRoom, activeBuilding, activeFaculty, activePoi]);
+  }, [navActive, overviewActive, directionsOpen, drawOpen, layersOpen, savedSheetOpen, communityOpen, activeRoom, activeBuilding, activeFaculty, activePoi]);
 
   const highlightedTransitRoute = useMemo(() => {
     if (!highlightedTransitId) return null;
@@ -2125,6 +2332,12 @@ export function App() {
         activeTurnStepIndex={activeTurnStepIndex}
         drawMode={drawOpen && !navActive && !overviewActive}
         customAnchors={drawOpen && !navActive && !overviewActive ? customAnchors : []}
+        elevationGrid={elevationGrid}
+        airQuality={campusAirQuality}
+        envOverlay={envOverlay}
+        communityPlaces={allCommunityPlaces}
+        campusReports={activeCampusReports}
+        communityPickMode={communityPickMode}
         mapCanvasRef={mapCanvasRef}
         onAddDrawAnchor={handleAddDrawAnchor}
         onMoveDrawAnchor={handleMoveDrawAnchor}
@@ -2138,7 +2351,14 @@ export function App() {
         onSelectBuilding={selectBuilding}
         onSelectRoom={selectRoom}
         onSelectPoi={selectPoiById}
+        onSelectCommunityPlace={handleSelectCommunityPlace}
+        onSelectCampusReport={handleSelectCampusReport}
         onPickCoordinate={handlePickCoordinate}
+        onCommunityPickCoord={(coord, labelHint) => {
+          setCommunityPickedCoord(coord);
+          setCommunityPickedHint(labelHint);
+          setCommunityPickMode(false);
+        }}
         onCenterChange={setMapCenterCoord}
       />
 
@@ -2195,6 +2415,21 @@ export function App() {
               <Icon name="bus" size={19} />
             </span>
             <span className="rail-item__label">Transit</span>
+          </button>
+          <button
+            type="button"
+            className={`rail-item${communityOpen ? ' is-active' : ''}`}
+            onClick={() => {
+              setOverviewActive(false);
+              togglePanel('community');
+            }}
+            aria-label="Campus community reports and UM places"
+            disabled={navActive}
+          >
+            <span className="rail-item__icon">
+              <Icon name="community" size={19} />
+            </span>
+            <span className="rail-item__label">Community</span>
           </button>
           <button
             type="button"
@@ -2337,13 +2572,24 @@ export function App() {
           elevationM={currentMapElevation.elevationM}
           elevationSource={currentMapElevation.source}
           weather={campusWeather}
+          airQuality={campusAirQuality}
           weatherLoading={weatherLoading}
           hasRightBanner={Boolean(bannerInfo)}
           onRefreshWeather={() => {
             void refreshCampusWeather();
           }}
+          onShowAirQualityMap={() => setEnvOverlay('air-quality')}
         />
       )}
+
+      <EnvironmentalMapLegend
+        mode={envOverlay}
+        minElevationM={elevationGrid?.minM ?? 27}
+        maxElevationM={elevationGrid?.maxM ?? 112}
+        airQuality={campusAirQuality}
+        hidden={navActive || overviewActive}
+        onClose={() => setEnvOverlay('none')}
+      />
 
       {highlightedTransitRoute && !navActive && (
         <div className="transit-map-pill" role="status">
@@ -2394,6 +2640,39 @@ export function App() {
         onClose={closeActivePanel}
       />
 
+      <FirebaseErrorBoundary>
+        <CommunityHubSheet
+          open={communityOpen && !navActive}
+          user={authUser}
+          isAdmin={isAdmin}
+          authBusy={authBusy}
+          reports={campusReports}
+          livePlaces={liveCommunityPlaces}
+          catalogPlaces={catalogPlaces}
+          communityPickMode={communityPickMode}
+          pickedCoord={communityPickedCoord}
+          pickedLabelHint={communityPickedHint}
+          userCoord={userLocation?.coord ?? null}
+          mapCenterCoord={mapCenterCoord}
+          prefillReport={prefillReport}
+          focusReportId={focusReportId}
+          onSignIn={handleGoogleSignIn}
+          onSignOut={handleGoogleSignOut}
+          onTogglePickCoord={setCommunityPickMode}
+          onClearPickedCoord={() => {
+            setCommunityPickedCoord(null);
+            setCommunityPickedHint(undefined);
+          }}
+          onFocusCoord={(coord) => {
+            sendCamera({ center: coord, zoom: 17.8, pitch: 52 });
+          }}
+          onSelectPlace={handleSelectCommunityPlace}
+          onNavigateToCoord={handleNavigateToCoord}
+          onNotify={(msg) => setLocationNotice(msg)}
+          onClose={closeActivePanel}
+        />
+      </FirebaseErrorBoundary>
+
       {inspectorOpen && !navActive && (
         <InspectorPanel
           faculty={activeFaculty}
@@ -2403,11 +2682,14 @@ export function App() {
           facultyBuildings={facultyBuildings}
           buildingRooms={buildingRooms}
           transitRoutes={transitData.routes}
+          activeReports={activeCampusReports}
           activeFloor={activeFloor}
           xrayEnabled={xrayEnabled}
           isSaved={isActivePlaceSaved}
           onToggleSave={handleToggleSaveActivePlace}
           onSharePlace={handleShareActivePlace}
+          onReportIssue={handleReportIssueFromInspector}
+          onOpenReport={handleSelectCampusReport}
           onToggleXray={() => setXrayEnabled((v) => !v)}
           onSelectBuilding={selectBuilding}
           onSelectRoom={selectRoom}
@@ -2440,6 +2722,7 @@ export function App() {
         destination={destItem}
         mode={routeMode}
         stepFree={stepFree}
+        scenicRoute={scenicRoute}
         route={computedRoute}
         routeName={routeName}
         elevationProfile={routeElevationProfile}
@@ -2477,6 +2760,7 @@ export function App() {
           }
         }}
         onToggleStepFree={setStepFree}
+        onToggleScenic={setScenicRoute}
         onTogglePickTarget={(t) =>
           setPickTarget((prev) => {
             if (prev === t) return null;
@@ -2686,6 +2970,8 @@ export function App() {
         visibility={visibility}
         is3D={is3D}
         darkMode={darkMode}
+        envOverlay={envOverlay}
+        onChangeEnvOverlay={setEnvOverlay}
         onToggleLayer={(key) => setVisibility((v) => ({ ...v, [key]: !v[key] }))}
         onToggle3D={() => setIs3D((v) => !v)}
         onToggleDarkMode={() => setDarkMode((v) => !v)}
@@ -2713,7 +2999,7 @@ export function App() {
           }}
           disabled={isMapBusy}
         >
-          <Icon name="search" size={20} />
+          <Icon name="search" size={19} />
           Search
         </button>
         <button
@@ -2722,7 +3008,7 @@ export function App() {
           onClick={() => togglePanel('explore')}
           disabled={navActive}
         >
-          <Icon name="zones" size={20} />
+          <Icon name="zones" size={19} />
           Explore
         </button>
         <button
@@ -2731,8 +3017,17 @@ export function App() {
           onClick={() => togglePanel('transit')}
           disabled={navActive}
         >
-          <Icon name="bus" size={20} />
+          <Icon name="bus" size={19} />
           Transit
+        </button>
+        <button
+          type="button"
+          className={`mobile-bar__item${communityOpen ? ' is-active' : ''}`}
+          onClick={() => togglePanel('community')}
+          disabled={navActive}
+        >
+          <Icon name="community" size={19} />
+          Hub
         </button>
         <button
           type="button"
@@ -2740,7 +3035,7 @@ export function App() {
           onClick={() => togglePanel('saved')}
           disabled={navActive}
         >
-          <Icon name={savedKeys.length > 0 ? 'bookmarkFilled' : 'bookmark'} size={20} />
+          <Icon name={savedKeys.length > 0 ? 'bookmarkFilled' : 'bookmark'} size={19} />
           Saved
         </button>
         <button
@@ -2755,7 +3050,7 @@ export function App() {
           }}
           disabled={navActive}
         >
-          <Icon name="directions" size={20} />
+          <Icon name="directions" size={19} />
           Routes
         </button>
         <button
@@ -2764,7 +3059,7 @@ export function App() {
           onClick={handleOpenDraw}
           disabled={navActive}
         >
-          <Icon name="draw" size={20} />
+          <Icon name="draw" size={19} />
           Draw
         </button>
         <button
@@ -2776,7 +3071,7 @@ export function App() {
           }}
           disabled={navActive}
         >
-          <Icon name="layers" size={20} />
+          <Icon name="layers" size={19} />
           Layers
         </button>
       </nav>

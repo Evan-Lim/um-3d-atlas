@@ -92,7 +92,7 @@ export interface RoomProps {
 
 export interface SearchItem {
   id: string;
-  kind: 'faculty' | 'building' | 'room' | 'gate' | 'bus_stop' | 'rail_station' | 'point';
+  kind: 'faculty' | 'building' | 'room' | 'gate' | 'bus_stop' | 'rail_station' | 'point' | 'community_place';
   zone_kind?: 'faculty' | 'college' | 'institute' | 'medical' | 'landmark';
   title: string;
   subtitle: string;
@@ -105,6 +105,9 @@ export interface SearchItem {
   entrance_node: number;
   has_rooms?: boolean;
   keywords: string;
+  communityStatus?: 'verified' | 'unverified';
+  sourceUrl?: string;
+  isCatalogSeed?: boolean;
 }
 
 export interface GraphData {
@@ -152,6 +155,8 @@ export interface RouteStep {
 export interface ComputedRoute {
   mode: RouteMode;
   stepFreeUsed: boolean;
+  scenicUsed?: boolean;
+  greenPathPct?: number;
   coordinates: [number, number][];
   segments: {
     coordinates: [number, number][];
@@ -180,6 +185,8 @@ export interface MapLayerVisibility {
   buildings3d: boolean;
   pois: boolean;
   labels: boolean;
+  communityPlaces: boolean;
+  campusReports: boolean;
 }
 
 export interface ElevationGridData {
