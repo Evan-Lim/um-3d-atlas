@@ -7,6 +7,7 @@ import {
   computeWalkMetrics,
   type ModeComparison,
 } from '../utils/atlasUtils';
+import { scoreFuzzyMatch } from '../utils/fuzzySearch';
 import type { RouteScenicSight } from '../utils/scenicHighlights';
 import type {
   CampusWeatherReport,
@@ -95,7 +96,7 @@ function isPickingStop(target: PickTarget, stopId: string): boolean {
 }
 
 function searchPool(items: SearchItem[], q: string): SearchItem[] {
-  const s = q.trim().toLowerCase();
+  const s = q.trim();
   if (!s) {
     return items
       .filter(
@@ -106,16 +107,22 @@ function searchPool(items: SearchItem[], q: string): SearchItem[] {
   }
   const scored: { item: SearchItem; score: number }[] = [];
   for (const it of items) {
-    const t = it.title.toLowerCase();
-    if (!t.includes(s) && !it.subtitle.toLowerCase().includes(s) && !it.keywords.toLowerCase().includes(s)) continue;
-    let score = t === s ? 100 : t.startsWith(s) ? 60 : t.includes(s) ? 35 : 20;
-    if (it.kind === 'rail_station') score += 10;
+    const fuzzy = scoreFuzzyMatch(s, {
+      primary: it.title,
+      code: it.kind === 'faculty' || it.kind === 'room' ? it.id : undefined,
+      secondary: it.subtitle,
+      keywords: it.keywords,
+    });
+    if (fuzzy <= 0) continue;
+    let score = fuzzy;
+    if (it.kind === 'rail_station') score += 12;
+    if (it.kind === 'faculty') score += 10;
     if (it.kind === 'room') score += 6;
     if (it.kind === 'building') score += 4;
     scored.push({ item: it, score });
   }
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, 12).map((x) => x.item);
+  scored.sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title));
+  return scored.slice(0, 14).map((x) => x.item);
 }
 
 interface EndpointInputProps {

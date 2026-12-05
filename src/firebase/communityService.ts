@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   query,
   serverTimestamp,
@@ -14,10 +15,12 @@ import {
   type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
+import type { User } from 'firebase/auth';
 import {
   OperationType,
   auth,
   db,
+  ensureContributorAuth,
   handleFirestoreError,
   isAtlasAdminUser,
 } from './firebase';
@@ -54,9 +57,11 @@ function makeDocId(prefix: string): string {
   return `${prefix}_${ts}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
-function getPublicAuthorName(): string {
-  const user = auth.currentUser;
-  const raw = (user?.displayName || 'UM Student').trim();
+function getPublicAuthorName(user: User | null): string {
+  if (!user || user.isAnonymous) {
+    return 'Anonymous Student';
+  }
+  const raw = (user.displayName || 'UM Student').trim();
   // Never expose raw email addresses in public Firestore documents
   const cleaned = raw.includes('@') ? raw.split('@')[0] : raw;
   return (cleaned || 'UM Student').slice(0, 64);
@@ -189,10 +194,7 @@ export interface CreateCampusReportInput {
 }
 
 export async function createCampusReport(input: CreateCampusReportInput): Promise<string> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
-    throw new Error('Sign in with a verified Google account to submit a report.');
-  }
+  const user = await ensureContributorAuth();
   if (!isWithinUmCampusBounds(input.lat, input.lng)) {
     throw new Error('Report pin must be placed within Universiti Malaya campus bounds.');
   }
@@ -235,7 +237,7 @@ export async function createCampusReport(input: CreateCampusReportInput): Promis
       durationHours,
       status: 'active',
       authorUid: user.uid,
-      authorDisplayName: getPublicAuthorName(),
+      authorDisplayName: getPublicAuthorName(user),
       confirmCount: 0,
       resolveCount: 0,
       createdAt: serverTimestamp(),
@@ -252,13 +254,15 @@ export async function voteOnCampusReport(
   report: CampusReport,
   voteType: 'confirm' | 'resolve',
 ): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
-    throw new Error('Sign in with Google to confirm or flag a report.');
-  }
+  const user = await ensureContributorAuth();
   const reportRef = doc(db, REPORTS_COLLECTION, report.id);
   const voteRef = doc(db, REPORTS_COLLECTION, report.id, 'votes', user.uid);
   const path = `${REPORTS_COLLECTION}/${report.id}`;
+
+  const existingVote = await getDoc(voteRef);
+  if (existingVote.exists()) {
+    throw new Error('You have already voted on this report.');
+  }
 
   try {
     const batch = writeBatch(db);
@@ -280,6 +284,9 @@ export async function voteOnCampusReport(
 }
 
 export async function resolveCampusReport(reportId: string): Promise<void> {
+  if (!isAtlasAdminUser(auth.currentUser)) {
+    throw new Error('Only signed-in admins can dismiss or resolve reports early.');
+  }
   const path = `${REPORTS_COLLECTION}/${reportId}`;
   try {
     await updateDoc(doc(db, REPORTS_COLLECTION, reportId), {
@@ -292,6 +299,9 @@ export async function resolveCampusReport(reportId: string): Promise<void> {
 }
 
 export async function deleteCampusReport(reportId: string): Promise<void> {
+  if (!isAtlasAdminUser(auth.currentUser)) {
+    throw new Error('Only signed-in admins can delete reports.');
+  }
   const path = `${REPORTS_COLLECTION}/${reportId}`;
   try {
     await deleteDoc(doc(db, REPORTS_COLLECTION, reportId));
@@ -312,10 +322,7 @@ export interface CreateCommunityPlaceInput {
 }
 
 export async function createCommunityPlace(input: CreateCommunityPlaceInput): Promise<string> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
-    throw new Error('Sign in with a verified Google account to add a UM place.');
-  }
+  const user = await ensureContributorAuth();
   if (!isWithinUmCampusBounds(input.lat, input.lng)) {
     throw new Error('Place pin must lie inside Universiti Malaya campus bounds.');
   }
@@ -342,7 +349,7 @@ export async function createCommunityPlace(input: CreateCommunityPlaceInput): Pr
       sourceUrl: sanitizeExternalHttpsUrl(input.sourceUrl || ''),
       status,
       authorUid: user.uid,
-      authorDisplayName: getPublicAuthorName(),
+      authorDisplayName: getPublicAuthorName(user),
       confirmCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -356,10 +363,7 @@ export async function createCommunityPlace(input: CreateCommunityPlaceInput): Pr
 export async function bulkImportCommunityPlaces(
   inputs: CreateCommunityPlaceInput[],
 ): Promise<number> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
-    throw new Error('Sign in with Google to import places.');
-  }
+  const user = await ensureContributorAuth();
   const isAdmin = isAtlasAdminUser(user);
   const valid = inputs.filter(
     (item) => item.name.trim().length >= 2 && isWithinUmCampusBounds(item.lat, item.lng),
@@ -385,7 +389,7 @@ export async function bulkImportCommunityPlaces(
         sourceUrl: sanitizeExternalHttpsUrl(item.sourceUrl || ''),
         status,
         authorUid: user.uid,
-        authorDisplayName: getPublicAuthorName(),
+        authorDisplayName: getPublicAuthorName(user),
         confirmCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -402,13 +406,15 @@ export async function bulkImportCommunityPlaces(
 }
 
 export async function confirmCommunityPlace(place: CommunityPlace): Promise<void> {
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) {
-    throw new Error('Sign in with Google to confirm this place.');
-  }
+  const user = await ensureContributorAuth();
   const placeRef = doc(db, PLACES_COLLECTION, place.id);
   const voteRef = doc(db, PLACES_COLLECTION, place.id, 'votes', user.uid);
   const path = `${PLACES_COLLECTION}/${place.id}`;
+
+  const existingVote = await getDoc(voteRef);
+  if (existingVote.exists()) {
+    throw new Error('You have already confirmed this place.');
+  }
 
   try {
     const batch = writeBatch(db);
@@ -431,6 +437,9 @@ export async function setCommunityPlaceStatus(
   placeId: string,
   status: CommunityPlaceStatus,
 ): Promise<void> {
+  if (!isAtlasAdminUser(auth.currentUser)) {
+    throw new Error('Only signed-in admins can verify or reject community places.');
+  }
   const path = `${PLACES_COLLECTION}/${placeId}`;
   try {
     await updateDoc(doc(db, PLACES_COLLECTION, placeId), {
@@ -443,6 +452,9 @@ export async function setCommunityPlaceStatus(
 }
 
 export async function deleteCommunityPlace(placeId: string): Promise<void> {
+  if (!isAtlasAdminUser(auth.currentUser)) {
+    throw new Error('Only signed-in admins can delete community places.');
+  }
   const path = `${PLACES_COLLECTION}/${placeId}`;
   try {
     await deleteDoc(doc(db, PLACES_COLLECTION, placeId));

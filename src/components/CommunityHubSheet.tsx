@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import type { FirebaseAuthIssue } from '../firebase/firebase';
 import { Icon } from './Icon';
 import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
+import { scoreFuzzyMatch } from '../utils/fuzzySearch';
 import {
   COMMUNITY_PLACE_CATEGORY_META,
   REPORT_CATEGORIES,
@@ -117,7 +118,7 @@ function parseErrorMessage(err: unknown): string {
       const parsed = JSON.parse(err.message) as { error?: string };
       if (parsed.error) {
         if (/permission/i.test(parsed.error)) {
-          return 'Action blocked by permissions. Check that you are signed in with Google.';
+          return 'Permission denied for this action. Only signed-in admins can verify places or dismiss reports early.';
         }
         return parsed.error;
       }
@@ -276,16 +277,22 @@ export function CommunityHubSheet({
 
   const visiblePlaces = useMemo(() => {
     const combined = [...livePlaces.filter((p) => p.status !== 'rejected'), ...catalogPlaces];
-    const q = placeSearch.trim().toLowerCase();
-    return combined.filter((p) => {
-      if (placeFilter !== 'all' && p.category !== placeFilter) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q) ||
-        p.floorNote.toLowerCase().includes(q)
-      );
-    });
+    const catFiltered =
+      placeFilter === 'all' ? combined : combined.filter((p) => p.category === placeFilter);
+    const q = placeSearch.trim();
+    if (!q) return catFiltered;
+    return catFiltered
+      .map((p) => ({
+        place: p,
+        score: scoreFuzzyMatch(q, {
+          primary: p.name,
+          secondary: [COMMUNITY_PLACE_CATEGORY_META[p.category]?.label, p.floorNote].filter(Boolean).join(' '),
+          keywords: p.description,
+        }),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.place.name.localeCompare(b.place.name))
+      .map((entry) => entry.place);
   }, [livePlaces, catalogPlaces, placeFilter, placeSearch]);
 
   if (!open) return null;
@@ -318,10 +325,6 @@ export function CommunityHubSheet({
 
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
-      await onSignIn();
-      return;
-    }
     const coord = repCoord ?? (userCoord && isWithinUmCampusBounds(userCoord[1], userCoord[0]) ? userCoord : mapCenterCoord);
     if (!isWithinUmCampusBounds(coord[1], coord[0])) {
       onNotify('Please pick a location inside UM campus.');
@@ -399,10 +402,6 @@ export function CommunityHubSheet({
 
   const handleSubmitPlace = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
-      await onSignIn();
-      return;
-    }
     const coord = placeCoord ?? mapCenterCoord;
     if (!isWithinUmCampusBounds(coord[1], coord[0])) {
       onNotify('Place pin must lie inside UM campus bounds.');
@@ -489,10 +488,6 @@ export function CommunityHubSheet({
   };
 
   const handleCommitBulkImport = async () => {
-    if (!user) {
-      await onSignIn();
-      return;
-    }
     const chosen = bulkStaged.filter((s) => s.selected && s.inUmBounds);
     if (chosen.length === 0) {
       onNotify('Select at least one valid UM place to import.');
@@ -526,17 +521,13 @@ export function CommunityHubSheet({
   };
 
   const handleVoteReport = async (report: CampusReport, voteType: 'confirm' | 'resolve') => {
-    if (!user) {
-      await onSignIn();
-      return;
-    }
     setBusyId(`${report.id}:${voteType}`);
     try {
       await voteOnCampusReport(report, voteType);
-      onNotify(voteType === 'confirm' ? 'Confirmed still active' : 'Marked as likely resolved');
+      onNotify(voteType === 'confirm' ? 'Confirmed still active' : 'Marked as likely cleared');
     } catch (err) {
       const msg = parseErrorMessage(err);
-      onNotify(/permission/i.test(msg) ? 'You have already voted on this report.' : msg);
+      onNotify(msg);
     } finally {
       setBusyId(null);
     }
@@ -567,17 +558,13 @@ export function CommunityHubSheet({
   };
 
   const handleConfirmPlace = async (place: CommunityPlace) => {
-    if (!user) {
-      await onSignIn();
-      return;
-    }
     setBusyId(`${place.id}:confirm`);
     try {
       await confirmCommunityPlace(place);
       onNotify(`Confirmed ${place.name}`);
     } catch (err) {
       const msg = parseErrorMessage(err);
-      onNotify(/permission/i.test(msg) ? 'You already confirmed this place.' : msg);
+      onNotify(msg);
     } finally {
       setBusyId(null);
     }
@@ -678,8 +665,10 @@ export function CommunityHubSheet({
       {authError && !user && (
         <div className="community-auth-alert" role="alert">
           <div className="community-auth-alert__text">
-            <strong>Google sign-in blocked</strong>
-            <span>{authError.message}</span>
+            <strong>Admin Google sign-in unavailable here</strong>
+            <span>
+              {authError.message} You can still post reports, unverified places, and confirmations without signing in.
+            </span>
             {authError.isIframePopupBlocked && typeof window !== 'undefined' && (
               <a
                 href={window.location.href}
@@ -951,9 +940,9 @@ export function CommunityHubSheet({
                   </div>
                 </div>
 
-                {!user && (
+                {!isAdmin && (
                   <p className="community-auth-hint">
-                    Anyone can browse live reports. Sign in with Google to post.
+                    Anyone can post or confirm reports without signing in. Only signed-in admins can dismiss a report early.
                   </p>
                 )}
 
@@ -962,11 +951,7 @@ export function CommunityHubSheet({
                   className="m3-btn m3-btn--filled"
                   disabled={repSubmitting || repTitle.trim().length < 3}
                 >
-                  {repSubmitting
-                    ? 'Posting…'
-                    : user
-                      ? 'Post campus report'
-                      : 'Sign in with Google & post'}
+                  {repSubmitting ? 'Posting…' : 'Post campus report'}
                 </button>
               </form>
             )}
@@ -987,7 +972,7 @@ export function CommunityHubSheet({
               <div className="community-list">
                 {filteredReports.map((rep) => {
                   const meta = REPORT_CATEGORIES[rep.category];
-                  const canManage = Boolean(user && (user.uid === rep.authorUid || isAdmin));
+                  const canManage = isAdmin;
                   const isFocused = focusReportId === rep.id;
                   return (
                     <div
@@ -1359,7 +1344,7 @@ export function CommunityHubSheet({
 
                 {!isAdmin && (
                   <p className="m3-caption">
-                    New community pins appear immediately as <strong>Unverified</strong> until reviewed by an admin.
+                    Anyone can submit pins without signing in. New pins appear immediately as <strong>Unverified</strong> until verified by an admin.
                   </p>
                 )}
 
@@ -1370,9 +1355,9 @@ export function CommunityHubSheet({
                 >
                   {placeSubmitting
                     ? 'Saving…'
-                    : user
-                      ? 'Add to UM 3D Atlas'
-                      : 'Sign in with Google & add'}
+                    : isAdmin && placeAutoVerify
+                      ? 'Add verified place'
+                      : 'Add unverified place'}
                 </button>
               </form>
             )}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from './Icon';
 import { TransitVehicleLogo } from './TransitVehicleLogo';
+import { scoreFuzzyMatch } from '../utils/fuzzySearch';
 import { getUmShuttleServiceStatus } from '../utils/liveTransitTracker';
 import type {
   LiveTransitVehicle,
@@ -134,16 +135,20 @@ export function TransitHubModal({
 
   const filteredStops = useMemo(() => {
     if (!activeRoute) return [];
-    const q = stopQuery.trim().toLowerCase();
-    return activeRoute.stops
-      .map((s, idx) => ({ stop: s, idx }))
-      .filter(({ stop }) => {
-        if (!q) return true;
-        return (
-          stop.name.toLowerCase().includes(q) ||
-          (stop.ref && stop.ref.toLowerCase().includes(q))
-        );
-      });
+    const q = stopQuery.trim();
+    const mapped = activeRoute.stops.map((s, idx) => ({ stop: s, idx }));
+    if (!q) return mapped;
+    return mapped
+      .map((entry) => ({
+        ...entry,
+        score: scoreFuzzyMatch(q, {
+          primary: entry.stop.name,
+          code: entry.stop.ref,
+        }),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.idx - b.idx)
+      .map(({ stop, idx }) => ({ stop, idx }));
   }, [activeRoute, stopQuery]);
 
   if (!open) return null;

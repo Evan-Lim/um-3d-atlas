@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Icon } from './Icon';
 import { zoneKindLabel } from '../theme';
 import { sampleElevation } from '../utils/elevationUtils';
+import { scoreFuzzyMatch } from '../utils/fuzzySearch';
 import type { ElevationGridData, FacultyProps } from '../types/map';
 
 interface ZoneDirectoryModalProps {
@@ -71,7 +72,7 @@ export function ZoneDirectoryModal({
   }, [open, onClose]);
 
   const filteredZones = useMemo(() => {
-    return zones.filter((z) => {
+    const tabFiltered = zones.filter((z) => {
       if (activeTab === 'faculty' && z.zone_kind !== 'faculty') return false;
       if (activeTab === 'college' && z.zone_kind !== 'college') return false;
       if (
@@ -82,19 +83,25 @@ export function ZoneDirectoryModal({
         return false;
       }
       if (activeTab === 'central' && z.zone_kind !== 'landmark') return false;
-
-      if (!searchQuery.trim()) return true;
-      const q = searchQuery.toLowerCase().trim();
-      return (
-        z.code.toLowerCase().includes(q) ||
-        z.name.toLowerCase().includes(q) ||
-        z.name_ms.toLowerCase().includes(q) ||
-        z.category.toLowerCase().includes(q) ||
-        (z.short_label && z.short_label.toLowerCase().includes(q)) ||
-        (z.description && z.description.toLowerCase().includes(q)) ||
-        (z.history && z.history.toLowerCase().includes(q))
-      );
+      return true;
     });
+
+    const q = searchQuery.trim();
+    if (!q) return tabFiltered;
+
+    return tabFiltered
+      .map((z) => ({
+        zone: z,
+        score: scoreFuzzyMatch(q, {
+          primary: z.name,
+          code: z.code,
+          secondary: [z.name_ms, z.short_label, z.category].filter(Boolean).join(' '),
+          keywords: [z.description, z.history].filter(Boolean).join(' '),
+        }),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.zone.name.localeCompare(b.zone.name))
+      .map((entry) => entry.zone);
   }, [zones, activeTab, searchQuery]);
 
   const counts = useMemo(

@@ -3,6 +3,7 @@ import { Icon } from './Icon';
 import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
 import { zoneAccent, zoneKindLabel } from '../theme';
 import { findNearbyStops } from '../utils/atlasUtils';
+import { scoreFuzzyMatch } from '../utils/fuzzySearch';
 import { distMeters } from '../routing/pathfinder';
 import {
   buildGoogleMapsPlaceUrl,
@@ -137,14 +138,19 @@ export function InspectorPanel({
   const sortedFloors = Array.from(floorsMap.keys()).sort((a, b) => b - a);
   const rawRoomsForFloor = activeFloor === 'all' ? buildingRooms : floorsMap.get(activeFloor) ?? [];
   const roomsForFloor = roomFilter.trim()
-    ? rawRoomsForFloor.filter((r) => {
-        const q = roomFilter.trim().toLowerCase();
-        return (
-          r.name.toLowerCase().includes(q) ||
-          r.code.toLowerCase().includes(q) ||
-          r.room_type.toLowerCase().includes(q)
-        );
-      })
+    ? rawRoomsForFloor
+        .map((r) => ({
+          room: r,
+          score: scoreFuzzyMatch(roomFilter, {
+            primary: r.name,
+            code: r.code,
+            secondary: r.room_type.replace(/_/g, ' '),
+            keywords: `${r.floor_label} ${r.building_name}`,
+          }),
+        }))
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((entry) => entry.room)
     : rawRoomsForFloor;
 
   const servingRoutes = poi

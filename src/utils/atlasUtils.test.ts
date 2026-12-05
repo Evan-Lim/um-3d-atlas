@@ -44,6 +44,11 @@ import {
   projectPointOntoPolyline,
   slugifyRouteFilename,
 } from './routeTools';
+import {
+  damerauDistanceBounded,
+  normalizeSearchText,
+  scoreFuzzyMatch,
+} from './fuzzySearch';
 import type {
   ComputedRoute,
   CustomRouteAnchor,
@@ -788,6 +793,73 @@ test('Custom route computation, drag-to-snap leg insertion, and named/custom sha
   assert.equal(parsedCustom.routeName, 'Morning Lake Loop');
   assert.equal(slugifyRouteFilename('Morning Lake Loop!'), 'morning-lake-loop.png');
 });
+
+test('Fuzzy search handles typos, transpositions, space variations, acronyms, synonyms, and ranking', () => {
+  assert.equal(normalizeSearchText('  Perpustakaan  Utama (Main)  '), 'perpustakaan utama main');
+  assert.equal(damerauDistanceBounded('fskmt', 'fsktm', 2), 1);
+  assert.equal(damerauDistanceBounded('perputakaan', 'perpustakaan', 2), 1);
+  assert.ok(damerauDistanceBounded('abcdef', 'uvwxyz', 2) > 2);
+
+  const fsktmFields = {
+    primary: 'Fakulti Sains Komputer & Teknologi Maklumat',
+    code: 'FSKTM',
+    secondary: 'Faculty of Computer Science',
+    keywords: 'fcsit computer science',
+  };
+  const libraryFields = {
+    primary: 'Perpustakaan Utama',
+    code: 'LIB',
+    secondary: 'Main Library',
+  };
+  const kk12Fields = {
+    primary: 'Kolej Kediaman Kedua Belas (KK12)',
+    code: 'KK12',
+    secondary: 'Residential College 12',
+  };
+  const dtcFields = {
+    primary: 'Dewan Tunku Canselor',
+    code: 'DTC',
+    secondary: 'Great Hall',
+  };
+  const tasikFields = {
+    primary: 'Tasik Varsiti',
+    secondary: 'Campus Lake',
+  };
+  const klSentralFields = {
+    primary: 'KL Sentral',
+    secondary: 'Rail Transit Interchange',
+  };
+
+  // Transposition & missing/misordered character typos
+  assert.ok(scoreFuzzyMatch('fskmt', fsktmFields) > 0);
+  assert.ok(scoreFuzzyMatch('perputakaan', libraryFields) > 0);
+  assert.ok(scoreFuzzyMatch('tasik vrsti', tasikFields) > 0);
+  assert.ok(scoreFuzzyMatch('kl sental', klSentralFields) > 0);
+
+  // Space variations & acronyms
+  assert.ok(scoreFuzzyMatch('kk 12', kk12Fields) > 0);
+  assert.ok(scoreFuzzyMatch('kk12', { primary: 'Kolej Kediaman 12', code: 'KK 12' }) > 0);
+  assert.ok(scoreFuzzyMatch('dtc', dtcFields) > 0);
+
+  // Synonym expansion
+  assert.ok(scoreFuzzyMatch('main library', { primary: 'Perpustakaan Utama' }) > 0);
+  assert.ok(scoreFuzzyMatch('fcsit', { primary: 'Fakulti Sains Komputer (FSKTM)', code: 'FSKTM' }) > 0);
+
+  // Relevance ranking: exact > prefix > substring > fuzzy typo; unrelated returns 0
+  const exactScore = scoreFuzzyMatch('FSKTM', fsktmFields);
+  const prefixScore = scoreFuzzyMatch('FSKT', fsktmFields);
+  const substringScore = scoreFuzzyMatch('Komputer', fsktmFields);
+  const typoScore = scoreFuzzyMatch('fskmt', fsktmFields);
+
+  assert.ok(exactScore > prefixScore);
+  assert.ok(prefixScore > substringScore);
+  assert.ok(substringScore > typoScore);
+  assert.ok(typoScore > 0);
+
+  assert.equal(scoreFuzzyMatch('zzzzunrelated99', fsktmFields), 0);
+  assert.equal(scoreFuzzyMatch('xy', libraryFields), 0);
+});
+
 
 
 

@@ -4,6 +4,7 @@ import {
   browserPopupRedirectResolver,
   getAuth,
   getRedirectResult,
+  signInAnonymously,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -84,6 +85,15 @@ export function classifyAuthIssue(err: unknown): FirebaseAuthIssue | null {
     };
   }
 
+  if (code === 'auth/admin-restricted-operation' || code === 'auth/operation-not-allowed') {
+    return {
+      code,
+      message: 'Anonymous guest sign-in is not enabled in Firebase Authentication yet.',
+      isIframePopupBlocked: false,
+      unauthorizedDomain: null,
+    };
+  }
+
   return {
     code: code || 'auth/unknown',
     message: rawMessage || 'Could not open Google sign-in screen.',
@@ -144,9 +154,38 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isGoogleSignedInUser(user: User | null | undefined): boolean {
+  return Boolean(user && !user.isAnonymous && user.emailVerified);
+}
+
 export function isAtlasAdminUser(user: User | null | undefined): boolean {
-  if (!user || !user.emailVerified || !user.email) return false;
+  if (!user || user.isAnonymous || !user.emailVerified || !user.email) return false;
   return user.email.toLowerCase() === ADMIN_EMAIL;
+}
+
+/**
+ * Ensures any visitor can submit campus reports, unverified places, or votes
+ * using a persistent Firebase Anonymous Auth session without signing in with Google.
+ */
+export async function ensureContributorAuth(): Promise<User> {
+  if (auth.currentUser) {
+    return auth.currentUser;
+  }
+  try {
+    const credential = await signInAnonymously(auth);
+    return credential.user;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as Partial<AuthError>).code || '')
+        : '';
+    if (code === 'auth/admin-restricted-operation' || code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Enable the Anonymous sign-in provider in Firebase Authentication to allow posting without Google sign-in.',
+      );
+    }
+    throw err;
+  }
 }
 
 /**

@@ -139,7 +139,8 @@ service cloud.firestore {
       allow get: if isValidId(reportId) && resource.data.status in ['active', 'resolved'];
       allow list: if resource.data.status in ['active', 'resolved'];
 
-      allow create: if isVerifiedUser() &&
+      // Anonymous or Google users can post active campus reports
+      allow create: if isSignedIn() &&
         isValidId(reportId) &&
         isValidCampusReport(incoming()) &&
         incoming().authorUid == request.auth.uid &&
@@ -149,21 +150,15 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isSignedIn() &&
         isValidId(reportId) &&
         isValidCampusReport(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Tier 1: Admin full moderation override
+          // Tier 1: Only signed-in admins can dismiss reports early or edit report moderation state
           isAdmin() ||
-          // Tier 2: Author resolves or updates details while report is active
-          (
-            existing().status == 'active' &&
-            existing().authorUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'severity', 'status', 'durationHours', 'expiresAt', 'updatedAt'])
-          ) ||
-          // Tier 3: Community atomic confirmation vote (+1 confirmCount with /votes/{uid})
+          // Tier 2: Anonymous or Google contributor atomic confirmation vote (+1 confirmCount with /votes/{uid})
           (
             existing().status == 'active' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'updatedAt']) &&
@@ -171,7 +166,7 @@ service cloud.firestore {
             !exists(/databases/$(database)/documents/campus_reports/$(reportId)/votes/$(request.auth.uid)) &&
             existsAfter(/databases/$(database)/documents/campus_reports/$(reportId)/votes/$(request.auth.uid))
           ) ||
-          // Tier 4: Community atomic resolve flag (+1 resolveCount with /votes/{uid})
+          // Tier 3: Anonymous or Google contributor atomic cleared flag (+1 resolveCount with /votes/{uid})
           (
             existing().status == 'active' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['resolveCount', 'updatedAt']) &&
@@ -181,14 +176,12 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerifiedUser() &&
-        isValidId(reportId) &&
-        (isAdmin() || existing().authorUid == request.auth.uid);
+      allow delete: if isValidId(reportId) && isAdmin();
 
       match /votes/{voteId} {
         allow get: if isSignedIn() && isValidId(reportId) && isValidId(voteId) && voteId == request.auth.uid;
         allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
-        allow create: if isVerifiedUser() &&
+        allow create: if isSignedIn() &&
           isValidId(reportId) &&
           isValidId(voteId) &&
           isValidInteractionVote(incoming(), voteId) &&
@@ -207,7 +200,8 @@ service cloud.firestore {
       );
       allow list: if resource.data.status in ['verified', 'unverified'] || isBootstrappedAdmin();
 
-      allow create: if isVerifiedUser() &&
+      // Anonymous or Google users can post unverified places; only admins can publish pre-verified
+      allow create: if isSignedIn() &&
         isValidId(placeId) &&
         isValidCommunityPlace(incoming()) &&
         incoming().authorUid == request.auth.uid &&
@@ -216,21 +210,15 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (incoming().status == 'unverified' || (incoming().status == 'verified' && isAdmin()));
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isSignedIn() &&
         isValidId(placeId) &&
         isValidCommunityPlace(incoming()) &&
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Tier 1: Admin can verify, reject, or edit any community place
+          // Tier 1: Only signed-in admins can verify, reject, or moderate any community place
           isAdmin() ||
-          // Tier 2: Author edits non-status details while not rejected
-          (
-            existing().status != 'rejected' &&
-            existing().authorUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'floorNote', 'lat', 'lng', 'sourceUrl', 'updatedAt'])
-          ) ||
-          // Tier 3: Community atomic confirmation vote (+1 confirmCount with /votes/{uid})
+          // Tier 2: Anonymous or Google contributor atomic confirmation vote (+1 confirmCount with /votes/{uid})
           (
             existing().status in ['unverified', 'verified'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'updatedAt']) &&
@@ -240,14 +228,12 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerifiedUser() &&
-        isValidId(placeId) &&
-        (isAdmin() || (existing().authorUid == request.auth.uid && existing().status == 'unverified'));
+      allow delete: if isValidId(placeId) && isAdmin();
 
       match /votes/{voteId} {
         allow get: if isSignedIn() && isValidId(placeId) && isValidId(voteId) && voteId == request.auth.uid;
         allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
-        allow create: if isVerifiedUser() &&
+        allow create: if isSignedIn() &&
           isValidId(placeId) &&
           isValidId(voteId) &&
           isValidInteractionVote(incoming(), voteId) &&

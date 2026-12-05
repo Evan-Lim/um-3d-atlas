@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, type IconName } from './Icon';
+import { scoreFuzzyMatch } from '../utils/fuzzySearch';
 import type { SearchItem } from '../types/map';
 import type { RecommendedPlace } from '../utils/atlasUtils';
 
@@ -180,22 +181,17 @@ export function SearchBar({
       return [...prioritized, ...featured].slice(0, 10);
     }
 
-    const tokens = q.split(/\s+/).filter(Boolean);
     const scored: { item: SearchItem; score: number }[] = [];
     for (const it of chipFiltered) {
-      const titleL = it.title.toLowerCase();
-      const hay = `${titleL} ${it.subtitle.toLowerCase()} ${it.keywords}`;
-      if (!tokens.every((t) => hay.includes(t))) continue;
+      const fuzzy = scoreFuzzyMatch(q, {
+        primary: it.title,
+        code: it.kind === 'faculty' || it.kind === 'room' ? it.id : undefined,
+        secondary: it.subtitle,
+        keywords: it.keywords,
+      });
+      if (fuzzy <= 0) continue;
 
-      let score = 0;
-      const idL = it.id.toLowerCase();
-      if (it.kind === 'faculty' && idL === q) score += 220;
-      else if (titleL === q) score += 160;
-      else if (it.kind === 'faculty' && (titleL.includes(`(${q}`) || it.subtitle.toLowerCase().startsWith(q))) score += 150;
-      else if (titleL.startsWith(q)) score += 85;
-      else if (titleL.includes(q)) score += 45;
-      else score += 20;
-
+      let score = fuzzy;
       const key = `${it.kind}:${it.id}`;
       if (savedSet.has(key)) score += 18;
       if (it.kind === 'faculty') score += 22;
@@ -249,7 +245,8 @@ export function SearchBar({
               setHighlightIdx((i) => Math.max(i - 1, 0));
             } else if (e.key === 'Enter') {
               e.preventDefault();
-              pickItem(results[highlightIdx]);
+              const chosen = results[highlightIdx] ?? results[0];
+              if (chosen) pickItem(chosen);
             } else if (e.key === 'Escape') {
               setFocused(false);
             }

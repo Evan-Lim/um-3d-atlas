@@ -240,6 +240,7 @@ export function App() {
   const appliedUrlRef = useRef(false);
 
   const isAdmin = useMemo(() => isAtlasAdminUser(authUser), [authUser]);
+  const googleUser = useMemo(() => (authUser && !authUser.isAnonymous ? authUser : null), [authUser]);
 
   const activeCampusReports = useMemo(
     () => campusReports.filter((r) => isReportCurrentlyActive(r)),
@@ -435,6 +436,7 @@ export function App() {
   // Share & PNG Export modal state + Interactive Atlas Guide + WebGL canvas handle
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [searchFocusSignal, setSearchFocusSignal] = useState(0);
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Derived mutually exclusive open flags
@@ -724,7 +726,7 @@ export function App() {
     void completeGoogleRedirectSignIn();
     const unsubAuth = onAuthStateChanged(auth, (u) => {
       setAuthUser(u);
-      if (u) setAuthError(null);
+      if (u && !u.isAnonymous) setAuthError(null);
     });
     return () => {
       unsubAuth();
@@ -2520,8 +2522,10 @@ export function App() {
           setActivePanel('explore');
           break;
         case 'focus-search':
+          setActivePanel('none');
+          setSearchFocusSignal((n) => n + 1);
           window.setTimeout(() => {
-            document.querySelector<HTMLInputElement>('.search-bar input')?.focus();
+            document.querySelector<HTMLInputElement>('.search-pill__input')?.focus();
           }, 80);
           break;
         case 'inspect-indoor': {
@@ -2957,6 +2961,7 @@ export function App() {
         hasLeftSheet={hasLeftSheet}
         recommendedPlaces={recommendations.items}
         recommendationsNearby={recommendations.isNearby}
+        focusSignal={searchFocusSignal}
         onChangeChip={setActiveChip}
         onSelectItem={handleSelectSearchItem}
         onNavigateRecommendation={handleNavigateRecommendation}
@@ -3056,7 +3061,7 @@ export function App() {
       <FirebaseErrorBoundary>
         <CommunityHubSheet
           open={communityOpen && !navActive}
-          user={authUser}
+          user={googleUser}
           isAdmin={isAdmin}
           authBusy={authBusy}
           authError={authError}

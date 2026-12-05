@@ -2,7 +2,7 @@
   "entities": {
     "CampusReport": {
       "title": "CampusReport",
-      "description": "Crowdsourced Universiti Malaya campus incident, transit delay, facility status, or map correction report with per-category customizable expiry.",
+      "description": "Crowdsourced Universiti Malaya campus incident, transit delay, facility status, or map correction report submitted by anonymous or Google contributors with per-category expiry and admin-only early dismissal.",
       "type": "object",
       "properties": {
         "category": {
@@ -112,7 +112,7 @@
     },
     "CommunityPlace": {
       "title": "CommunityPlace",
-      "description": "Crowdsourced or admin-imported Universiti Malaya place appearing immediately as unverified until approved by an admin.",
+      "description": "Crowdsourced or admin-imported Universiti Malaya place submitted by anonymous or Google contributors, appearing as unverified until approved by an admin.",
       "type": "object",
       "properties": {
         "name": {
@@ -249,15 +249,15 @@
     },
     "/campus_reports/{reportId}/votes/{voteId}": {
       "schema": { "$ref": "#/entities/InteractionVote" },
-      "description": "Single-vote confirmation/resolve records per signed-in user for a campus report."
+      "description": "Single-vote confirmation/resolve records per contributor UID (anonymous or Google) for a campus report."
     },
     "/community_places/{placeId}": {
       "schema": { "$ref": "#/entities/CommunityPlace" },
-      "description": "Crowdsourced and admin-imported UM places (unverified until admin-approved)."
+      "description": "Crowdsourced and admin-imported UM places (anonymous users may submit unverified only; admins verify/reject)."
     },
     "/community_places/{placeId}/votes/{voteId}": {
       "schema": { "$ref": "#/entities/InteractionVote" },
-      "description": "Single-vote confirmation records per signed-in user for a community place."
+      "description": "Single-vote confirmation records per contributor UID (anonymous or Google) for a community place."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
