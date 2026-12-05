@@ -34,9 +34,10 @@ import {
   getReportMarkerIconId,
   UM_OVERVIEW_LANDMARK_PINS,
 } from './mapMarkerClassifier.ts';
+import { findRouteScenicSights } from './scenicHighlights.ts';
 import { CampusRouter } from '../routing/pathfinder.ts';
-import { ATLAS_CORRIDOR_BOUNDS, REPORT_CATEGORIES } from '../types/community.ts';
-import type { ElevationGridData, GraphData, SearchItem, TransitData } from '../types/map.ts';
+import { ATLAS_CORRIDOR_BOUNDS, REPORT_CATEGORIES, type CommunityPlace } from '../types/community.ts';
+import type { ComputedRoute, ElevationGridData, GraphData, SearchItem, TransitData } from '../types/map.ts';
 
 function runTest(name: string, fn: () => void): void {
   fn();
@@ -362,6 +363,101 @@ runTest('samples terrain walkability slope grade, named topo peaks, weather cano
   const ids = new Set(transit.routes.map((r) => r.id));
   for (const expected of ['UM-A', 'UM-B', 'UM-AB', 'UM-BA', 'UM-C', 'UM-D', 'UM-E', 'T789', 'T815', 'LRT-KJ', 'MRT-KG']) {
     assert.ok(ids.has(expected), `um_transit.json must contain ${expected}`);
+  }
+});
+
+runTest('verifies corrected campus pin locations and discovers scenic sights along scenic routes', () => {
+  const tasikPin = UM_OVERVIEW_LANDMARK_PINS.find((p) => p.id === 'landmark_tasik_varsiti');
+  const rimbaPin = UM_OVERVIEW_LANDMARK_PINS.find((p) => p.id === 'landmark_rimba_ilmu');
+  const libraryPin = UM_OVERVIEW_LANDMARK_PINS.find((p) => p.id === 'landmark_central_library');
+  assert.ok(tasikPin && rimbaPin && libraryPin);
+  assert.ok(Math.abs(tasikPin.lat - 3.119236) < 0.0005 && Math.abs(tasikPin.lng - 101.657405) < 0.0005);
+  assert.ok(Math.abs(rimbaPin.lat - 3.130983) < 0.0005 && Math.abs(rimbaPin.lng - 101.657283) < 0.0005);
+  assert.ok(Math.abs(libraryPin.lat - 3.120388) < 0.0005 && Math.abs(libraryPin.lng - 101.653979) < 0.0005);
+
+  const catalog = JSON.parse(
+    fs.readFileSync(path.join(DATA_DIR, 'um_places_catalog.json'), 'utf-8'),
+  ) as Array<{ id: string; name: string; lat: number; lng: number }>;
+  const seedMuseum = catalog.find((p) => p.id === 'seed_gm_007');
+  const seedChancellery = catalog.find((p) => p.id === 'seed_gm_014');
+  const seedRumah = catalog.find((p) => p.id === 'seed_gm_035');
+  assert.ok(seedMuseum && seedChancellery && seedRumah);
+  assert.ok(Math.abs(seedMuseum.lat - 3.118223) < 0.0005 && Math.abs(seedMuseum.lng - 101.653154) < 0.0005);
+  assert.ok(Math.abs(seedChancellery.lat - 3.120314) < 0.0005 && Math.abs(seedChancellery.lng - 101.657623) < 0.0005);
+  assert.ok(Math.abs(seedRumah.lat - 3.122382) < 0.0005 && Math.abs(seedRumah.lng - 101.657188) < 0.0005);
+  for (const entry of catalog) {
+    assert.equal(isWithinUmCampusBounds(entry.lat, entry.lng), true, `${entry.name} should stay within UM bounds`);
+  }
+
+  const route: ComputedRoute = {
+    mode: 'walk',
+    stepFreeUsed: false,
+    scenicUsed: true,
+    coordinates: [
+      [101.653979, 3.120388],
+      [101.656602, 3.121467],
+      [101.657405, 3.119236],
+    ],
+    segments: [
+      {
+        coordinates: [
+          [101.653979, 3.120388],
+          [101.656602, 3.121467],
+          [101.657405, 3.119236],
+        ],
+        kind: 'footway',
+      },
+    ],
+    totalDistanceM: 520,
+    estimatedMinutes: 7,
+    shortcutCount: 0,
+    stepsCount: 0,
+    busRoutesUsed: [],
+    steps: [
+      {
+        instruction: 'Walk east past library plaza',
+        detail: 'Walkway',
+        distanceM: 280,
+        kind: 'footway',
+        coord: [101.656602, 3.121467],
+      },
+      {
+        instruction: 'Continue south beside Tasik Varsiti',
+        detail: 'Lakeside path',
+        distanceM: 240,
+        kind: 'footway',
+        coord: [101.657405, 3.119236],
+      },
+    ],
+    originLabel: 'UM Central Library',
+    destLabel: 'Tasik Varsiti',
+  };
+
+  const extraCommunity: CommunityPlace[] = [
+    {
+      id: 'comm_garden',
+      name: 'Faculty Herb Garden',
+      category: 'facility',
+      description: 'Quiet garden along the walk',
+      floorNote: 'Ground courtyard',
+      lat: 3.1206,
+      lng: 101.6552,
+      sourceUrl: '',
+      status: 'verified',
+      authorUid: 'tester',
+      authorDisplayName: 'Tester',
+      confirmCount: 3,
+      createdAtMs: 1000,
+      updatedAtMs: 1000,
+    },
+  ];
+
+  const sights = findRouteScenicSights(route, extraCommunity);
+  assert.ok(sights.length >= 2, 'Expected curated and community scenic sights near route');
+  assert.ok(sights.some((s) => s.name.includes('Tasik Varsiti')));
+  assert.ok(sights.some((s) => s.name === 'Faculty Herb Garden'));
+  for (const sight of sights) {
+    assert.ok(sight.stepIndex >= 0 && sight.stepIndex < route.steps.length);
   }
 });
 

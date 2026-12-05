@@ -1306,18 +1306,18 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         map.setPaintProperty(
           'um-transit-casing',
           'line-opacity',
-          hiRoute ? ['case', ['==', ['get', 'id'], hiRoute], 0.94, 0.18] : 0.62,
+          hiRoute ? ['case', ['==', ['get', 'id'], hiRoute], 0.94, 0.14] : 0.24,
         );
         map.setPaintProperty(
           'um-transit-casing',
           'line-width',
           hiRoute
-            ? ['case', ['==', ['get', 'id'], hiRoute], 8.6, 2.6]
+            ? ['case', ['==', ['get', 'id'], hiRoute], 8.6, 2.0]
             : [
                 'case',
                 ['==', ['get', 'service_kind'], 'rapidkl-rail'],
-                ['interpolate', ['linear'], ['zoom'], 12, 4.4, 15, 6.2, 18, 8.2],
-                ['interpolate', ['linear'], ['zoom'], 12, 2.4, 15, 3.4, 18, 5.2],
+                ['interpolate', ['linear'], ['zoom'], 12, 2.4, 15, 3.2, 18, 4.4],
+                ['interpolate', ['linear'], ['zoom'], 12, 1.5, 15, 2.0, 18, 2.8],
               ],
         );
       }
@@ -1345,18 +1345,18 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         map.setPaintProperty(
           'um-transit-line',
           'line-opacity',
-          hiRoute ? ['case', ['==', ['get', 'id'], hiRoute], 0.98, 0.18] : dark ? 0.8 : 0.72,
+          hiRoute ? ['case', ['==', ['get', 'id'], hiRoute], 0.98, 0.14] : dark ? 0.36 : 0.32,
         );
         map.setPaintProperty(
           'um-transit-line',
           'line-width',
           hiRoute
-            ? ['case', ['==', ['get', 'id'], hiRoute], 5.2, 1.4]
+            ? ['case', ['==', ['get', 'id'], hiRoute], 5.2, 1.2]
             : [
                 'case',
                 ['==', ['get', 'service_kind'], 'rapidkl-rail'],
-                ['interpolate', ['linear'], ['zoom'], 12, 2.8, 15, 3.8, 18, 5.2],
-                ['interpolate', ['linear'], ['zoom'], 12, 1.4, 15, 2.1, 18, 3.2],
+                ['interpolate', ['linear'], ['zoom'], 12, 1.6, 15, 2.2, 18, 3.0],
+                ['interpolate', ['linear'], ['zoom'], 12, 0.95, 15, 1.3, 18, 1.9],
               ],
         );
       }
@@ -2317,8 +2317,8 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': '#ffffff',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 14, 3.0, 18, 5.6],
-          'line-opacity': 0.62,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 14, 1.8, 18, 3.0],
+          'line-opacity': 0.24,
         },
       });
 
@@ -2329,8 +2329,8 @@ export function UmMapCanvas(props: UmMapCanvasProps) {
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': ['coalesce', ['get', 'color'], '#1a73e8'],
-          'line-width': ['interpolate', ['linear'], ['zoom'], 14, 1.8, 18, 3.4],
-          'line-opacity': 0.68,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 14, 1.1, 18, 2.0],
+          'line-opacity': 0.32,
         },
       });
 

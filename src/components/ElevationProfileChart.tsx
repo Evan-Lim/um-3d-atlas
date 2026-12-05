@@ -4,14 +4,15 @@ import type { RouteElevationProfile } from '../types/map';
 
 interface ElevationProfileChartProps {
   profile: RouteElevationProfile;
+  selectedStepIndex?: number | null;
   onFocusCoord?: (coord: [number, number]) => void;
 }
 
 const CHART_W = 340;
-const CHART_H = 84;
-const PAD_L = 32;
+const CHART_H = 92;
+const PAD_L = 34;
 const PAD_R = 10;
-const PAD_T = 12;
+const PAD_T = 14;
 const PAD_B = 18;
 const PLOT_W = CHART_W - PAD_L - PAD_R;
 const PLOT_H = CHART_H - PAD_T - PAD_B;
@@ -21,15 +22,27 @@ function formatDistShort(meters: number): string {
   return `${Math.round(meters)} m`;
 }
 
-export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfileChartProps) {
+function classifyGradeEffort(gradePct: number): { label: string; toneClass: string } {
+  if (gradePct >= 4.5) return { label: 'Steep uphill', toneClass: 'is-steep-up' };
+  if (gradePct >= 1.8) return { label: 'Gentle climb', toneClass: 'is-up' };
+  if (gradePct <= -4.5) return { label: 'Steep descent', toneClass: 'is-steep-down' };
+  if (gradePct <= -1.8) return { label: 'Downhill', toneClass: 'is-down' };
+  return { label: 'Level', toneClass: 'is-flat' };
+}
+
+export function ElevationProfileChart({
+  profile,
+  onFocusCoord,
+}: ElevationProfileChartProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
 
   const geometry = useMemo(() => {
     const { samples, minElevationM, maxElevationM, totalDistanceM } = profile;
     const spanElev = Math.max(8, maxElevationM - minElevationM);
     const yMin = Math.floor(minElevationM - spanElev * 0.14);
-    const yMax = Math.ceil(maxElevationM + spanElev * 0.16);
+    const yMax = Math.ceil(maxElevationM + spanElev * 0.18);
     const ySpan = Math.max(1, yMax - yMin);
     const safeDist = Math.max(1, totalDistanceM);
 
@@ -50,10 +63,14 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
         ? `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${(PAD_T + PLOT_H).toFixed(1)} L${pts[0].x.toFixed(1)},${(PAD_T + PLOT_H).toFixed(1)} Z`
         : '';
 
-    // Highlight steep uphill (>= 4.5%) and steep downhill (<= -4.5%) segments along the curve
+    let peakIdx = 0;
+    let maxUpGrade = 0;
     const steepClimbs: string[] = [];
     const steepDescents: string[] = [];
-    for (let i = 1; i < pts.length; i += 1) {
+    for (let i = 0; i < pts.length; i += 1) {
+      if (pts[i].elevationM > pts[peakIdx].elevationM) peakIdx = i;
+      if (pts[i].gradePct > maxUpGrade) maxUpGrade = pts[i].gradePct;
+      if (i === 0) continue;
       const prev = pts[i - 1];
       const cur = pts[i];
       const segDist = Math.max(1, cur.distanceM - prev.distanceM);
@@ -71,19 +88,21 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
 
     return {
       pts,
+      peakIdx,
+      peakPoint: pts[peakIdx] ?? null,
+      maxUpGrade: Number(maxUpGrade.toFixed(1)),
       linePath,
       areaPath,
       steepClimbs,
       steepDescents,
       waypoints,
-      yMin,
-      yMax,
       yMinLine: yOf(minElevationM),
       yMaxLine: yOf(maxElevationM),
     };
   }, [profile]);
 
   const activePoint = activeIdx !== null ? geometry.pts[activeIdx] ?? null : null;
+  const activeEffort = activePoint ? classifyGradeEffort(activePoint.gradePct) : null;
 
   const updatePointer = (clientX: number, focusMap: boolean) => {
     const svg = svgRef.current;
@@ -99,6 +118,8 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
     }
   };
 
+  const netSign = profile.netChangeM > 0 ? '+' : profile.netChangeM < 0 ? '−' : '';
+
   return (
     <div className="elev-card" aria-label="Route elevation profile">
       <div className="elev-card__head">
@@ -111,8 +132,30 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
           <span aria-hidden="true"> · </span>
           <span className="elev-card__drop">−{profile.totalDropM} m</span>
           <span aria-hidden="true"> · </span>
-          <span>Peak {Math.round(profile.maxElevationM)} m</span>
+          <span>Net {netSign}{Math.abs(Math.round(profile.netChangeM))} m</span>
         </span>
+      </div>
+
+      <div className="elev-card__stats-bar m3-mono">
+        <span>
+          Start {Math.round(profile.startElevationM)}m → End {Math.round(profile.endElevationM)}m
+        </span>
+        {geometry.maxUpGrade >= 2 && (
+          <span>Max climb {geometry.maxUpGrade.toFixed(0)}%</span>
+        )}
+        {geometry.peakPoint && (
+          <button
+            type="button"
+            className="elev-peak-btn"
+            onClick={() => {
+              setActiveIdx(geometry.peakIdx);
+              onFocusCoord?.(geometry.peakPoint!.coord);
+            }}
+            title={`Jump 3D camera to highest point (${Math.round(profile.maxElevationM)} m)`}
+          >
+            Peak {Math.round(profile.maxElevationM)} m
+          </button>
+        )}
       </div>
 
       <svg
@@ -121,18 +164,30 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
         viewBox={`0 0 ${CHART_W} ${CHART_H}`}
         role="img"
         aria-label={`Elevation from ${Math.round(profile.startElevationM)} to ${Math.round(profile.endElevationM)} metres, total gain ${profile.totalGainM} metres, drop ${profile.totalDropM} metres`}
-        onPointerMove={(e) => updatePointer(e.clientX, false)}
-        onPointerDown={(e) => updatePointer(e.clientX, true)}
-        onPointerLeave={() => setActiveIdx(null)}
+        style={{ touchAction: 'none' }}
+        onPointerDown={(e) => {
+          setScrubbing(true);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          updatePointer(e.clientX, true);
+        }}
+        onPointerMove={(e) => updatePointer(e.clientX, scrubbing)}
+        onPointerUp={() => setScrubbing(false)}
+        onPointerCancel={() => setScrubbing(false)}
+        onPointerLeave={() => {
+          if (!scrubbing) setActiveIdx(null);
+        }}
       >
         <defs>
           <linearGradient id="umElevAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.22" />
+            <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.24" />
             <stop offset="100%" stopColor="var(--primary)" stopOpacity="0.02" />
           </linearGradient>
         </defs>
 
-        {/* Reference dashed lines for min/max route altitude */}
         <line
           x1={PAD_L}
           x2={CHART_W - PAD_R}
@@ -148,7 +203,6 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
           className="elev-chart__grid"
         />
 
-        {/* Y-axis altitude labels */}
         <text x={PAD_L - 5} y={geometry.yMaxLine + 3} textAnchor="end" className="elev-chart__axis">
           {Math.round(profile.maxElevationM)}m
         </text>
@@ -156,7 +210,6 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
           {Math.round(profile.minElevationM)}m
         </text>
 
-        {/* X-axis distance labels */}
         <text x={PAD_L} y={CHART_H - 3} textAnchor="start" className="elev-chart__axis">
           0 m
         </text>
@@ -167,11 +220,9 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
           {formatDistShort(profile.totalDistanceM)}
         </text>
 
-        {/* Fill area & base elevation curve */}
         {geometry.areaPath && <path d={geometry.areaPath} fill="url(#umElevAreaGrad)" />}
         {geometry.linePath && <path d={geometry.linePath} className="elev-chart__line" />}
 
-        {/* Highlight steep climbs & steep descents directly on curve */}
         {geometry.steepClimbs.map((d, idx) => (
           <path key={`c-${idx}`} d={d} className="elev-chart__steep-up" />
         ))}
@@ -179,7 +230,29 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
           <path key={`d-${idx}`} d={d} className="elev-chart__steep-down" />
         ))}
 
-        {/* Multi-stop waypoint dots */}
+        {/* Start & End elevation anchors */}
+        {geometry.pts.length >= 2 && (
+          <>
+            <circle cx={geometry.pts[0].x} cy={geometry.pts[0].y} r={3} className="elev-chart__end-dot" />
+            <circle
+              cx={geometry.pts[geometry.pts.length - 1].x}
+              cy={geometry.pts[geometry.pts.length - 1].y}
+              r={3}
+              className="elev-chart__end-dot is-dest"
+            />
+          </>
+        )}
+
+        {/* Peak pin on curve */}
+        {geometry.peakPoint && (
+          <circle
+            cx={geometry.peakPoint.x}
+            cy={geometry.peakPoint.y}
+            r={3.2}
+            className="elev-chart__peak-dot"
+          />
+        )}
+
         {geometry.waypoints.map((wp) => (
           <g key={`wp-${wp.index}`}>
             <line
@@ -193,7 +266,6 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
           </g>
         ))}
 
-        {/* Interactive scrub cursor */}
         {activePoint && (
           <g>
             <line
@@ -203,18 +275,29 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
               y2={PAD_T + PLOT_H}
               className="elev-chart__cursor"
             />
-            <circle cx={activePoint.x} cy={activePoint.y} r={4} className="elev-chart__cursor-dot" />
+            <circle cx={activePoint.x} cy={activePoint.y} r={4.2} className="elev-chart__cursor-dot" />
           </g>
         )}
       </svg>
 
       <div className="elev-card__foot">
-        {activePoint ? (
-          <span className="m3-mono">
-            {formatDistShort(activePoint.distanceM)} · {activePoint.elevationM.toFixed(1)} m ASL ·{' '}
-            {activePoint.gradePct >= 0 ? '+' : ''}
-            {activePoint.gradePct.toFixed(1)}% grade
-          </span>
+        {activePoint && activeEffort ? (
+          <div className="elev-card__scrub-row">
+            <span className="m3-mono">
+              {formatDistShort(activePoint.distanceM)} · {activePoint.elevationM.toFixed(1)} m ·{' '}
+              {activePoint.gradePct >= 0 ? '+' : ''}
+              {activePoint.gradePct.toFixed(1)}% ({activeEffort.label})
+            </span>
+            {onFocusCoord && (
+              <button
+                type="button"
+                className="elev-peak-btn"
+                onClick={() => onFocusCoord(activePoint.coord)}
+              >
+                Locate on 3D map
+              </button>
+            )}
+          </div>
         ) : (
           <span>
             {profile.steepClimbCount > 0 || profile.steepDescentCount > 0
@@ -230,7 +313,7 @@ export function ElevationProfileChart({ profile, onFocusCoord }: ElevationProfil
                   .join(' · ')
               : 'Gentle campus terrain'}
             {' · '}
-            Tap curve to inspect
+            Drag curve to inspect hills on map
           </span>
         )}
       </div>

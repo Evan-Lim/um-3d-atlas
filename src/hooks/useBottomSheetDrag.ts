@@ -39,7 +39,10 @@ export function useBottomSheetDrag(
 
     const target = e.target as HTMLElement | null;
     const isHandle = Boolean(target?.closest('.sheet-handle'));
-    if (!isHandle && target?.closest('button, a, input, select, textarea, label')) {
+    if (
+      !isHandle &&
+      target?.closest('.sheet-head-actions, button, a, input, select, textarea, label')
+    ) {
       return;
     }
 

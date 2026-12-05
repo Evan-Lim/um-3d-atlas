@@ -181,6 +181,7 @@ export function MapToolsDock({
       <div className="map-tools-bar" role="toolbar" aria-label="Map controls">
         <button
           type="button"
+          data-tour="tool-map-type"
           className={`map-tool-btn map-tool-btn--green${mapTypeOpen || isNonStandardMap ? ' is-active' : ''}`}
           onClick={() => setMapTypeOpen((v) => !v)}
           aria-expanded={mapTypeOpen}
@@ -193,6 +194,7 @@ export function MapToolsDock({
 
         <button
           type="button"
+          data-tour="tool-layers"
           className={`map-tool-btn map-tool-btn--blue${layersOpen ? ' is-active' : ''}`}
           onClick={() => {
             setMapTypeOpen(false);
@@ -206,6 +208,7 @@ export function MapToolsDock({
 
         <button
           type="button"
+          data-tour="tool-draw"
           className={`map-tool-btn map-tool-btn--amber${drawOpen ? ' is-active' : ''}`}
           onClick={() => {
             setMapTypeOpen(false);
@@ -232,6 +235,7 @@ export function MapToolsDock({
 
         <button
           type="button"
+          data-tour="tool-3d"
           className={`map-tool-btn map-tool-btn--text map-tool-btn--green${is3D ? ' is-active' : ''}`}
           onClick={onToggle3D}
           aria-label={is3D ? 'Switch to 2D flat view' : 'Switch to 3D extruded view'}
@@ -242,6 +246,7 @@ export function MapToolsDock({
 
         <button
           type="button"
+          data-tour="tool-theme"
           className="map-tool-btn"
           onClick={onToggleDarkMode}
           aria-label={darkMode ? 'Switch to light theme' : 'Switch to dark theme'}

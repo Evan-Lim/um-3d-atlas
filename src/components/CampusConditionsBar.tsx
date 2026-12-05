@@ -85,6 +85,7 @@ export function CampusConditionsBar({
     >
       <button
         type="button"
+        data-tour="conditions"
         className={`conditions-bar${expanded ? ' is-open' : ''}`}
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
@@ -252,7 +253,7 @@ export function CampusConditionsBar({
                 <p className="conditions-popover__advice">{weather.routeAdvisory}</p>
 
                 {weather.hourlyOutlook.length > 0 && (
-                  <div className="conditions-hourly conditions-hourly--scroll" aria-label="Next 8 hours outlook">
+                  <div className="conditions-hourly conditions-hourly--scroll m3-hscroll" aria-label="Next 8 hours outlook">
                     {weather.hourlyOutlook.map((slot) => (
                       <div key={slot.hourLabel} className="conditions-hourly__cell">
                         <span className="conditions-hourly__time m3-mono">{slot.hourLabel}</span>

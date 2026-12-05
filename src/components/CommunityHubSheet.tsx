@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
+import type { FirebaseAuthIssue } from '../firebase/firebase';
 import { Icon } from './Icon';
 import { useBottomSheetDrag } from '../hooks/useBottomSheetDrag';
 import {
@@ -48,6 +49,7 @@ interface CommunityHubSheetProps {
   user: User | null;
   isAdmin: boolean;
   authBusy: boolean;
+  authError?: FirebaseAuthIssue | null;
   reports: CampusReport[];
   livePlaces: CommunityPlace[];
   catalogPlaces: CommunityPlace[];
@@ -60,6 +62,7 @@ interface CommunityHubSheetProps {
   focusReportId: string | null;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  onClearAuthError?: () => void;
   onTogglePickCoord: (active: boolean) => void;
   onClearPickedCoord: () => void;
   onFocusCoord: (coord: [number, number]) => void;
@@ -131,6 +134,7 @@ export function CommunityHubSheet({
   user,
   isAdmin,
   authBusy,
+  authError = null,
   reports,
   livePlaces,
   catalogPlaces,
@@ -143,6 +147,7 @@ export function CommunityHubSheet({
   focusReportId,
   onSignIn,
   onSignOut,
+  onClearAuthError,
   onTogglePickCoord,
   onClearPickedCoord,
   onFocusCoord,
@@ -631,7 +636,7 @@ export function CommunityHubSheet({
                 : `${activeReports.length} active report${activeReports.length === 1 ? '' : 's'} · ${livePlaces.filter((p) => p.status !== 'rejected').length + catalogPlaces.length} places`}
             </p>
           </div>
-          <div className="sheet-head-actions">
+          <div className="sheet-head-actions" onPointerDown={(e) => e.stopPropagation()}>
             {user ? (
               <button
                 type="button"
@@ -669,6 +674,35 @@ export function CommunityHubSheet({
           </div>
         </div>
       </div>
+
+      {authError && !user && (
+        <div className="community-auth-alert" role="alert">
+          <div className="community-auth-alert__text">
+            <strong>Google sign-in blocked</strong>
+            <span>{authError.message}</span>
+            {authError.isIframePopupBlocked && typeof window !== 'undefined' && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="community-auth-alert__link"
+              >
+                Open UM 3D Atlas in new tab to sign in
+              </a>
+            )}
+          </div>
+          {onClearAuthError && (
+            <button
+              type="button"
+              className="m3-icon-btn m3-icon-btn--sm"
+              onClick={onClearAuthError}
+              aria-label="Dismiss sign-in notice"
+            >
+              <Icon name="close" size={13} />
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="community-sheet__tabs">
         <div className="m3-segmented" role="tablist" aria-label="Community sections">
@@ -721,7 +755,7 @@ export function CommunityHubSheet({
         {tab === 'reports' && (
           <>
             <div className="community-toolbar">
-              <div className="community-filter-row no-scrollbar" role="tablist" aria-label="Filter reports">
+              <div className="community-filter-row m3-hscroll" role="tablist" aria-label="Filter reports">
                 <button
                   type="button"
                   className={`floor-chip${reportFilter === 'all' ? ' is-selected' : ''}`}
@@ -1094,7 +1128,7 @@ export function CommunityHubSheet({
                   )}
                 </div>
 
-                <div className="community-filter-row no-scrollbar">
+                <div className="community-filter-row m3-hscroll">
                   <button
                     type="button"
                     className={`floor-chip${placeFilter === 'all' ? ' is-selected' : ''}`}

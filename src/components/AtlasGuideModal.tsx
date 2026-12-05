@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { Icon, type IconName } from './Icon';
 import { TransitVehicleLogo } from './TransitVehicleLogo';
 import type { EnvironmentalOverlayMode } from '../types/community';
@@ -8,261 +8,260 @@ export interface GuideAction {
   label: string;
   icon: IconName;
   primary?: boolean;
-  /** Keep guide minimized/peeking instead of closing if user wants to watch the map change */
   peekAfter?: boolean;
 }
 
-interface GuideStepDef {
+interface TourStepDef {
   id: string;
-  tabLabel: string;
-  kicker: string;
+  tourKey: string;
+  fallbackTourKey?: string;
+  shortLabel: string;
   title: string;
-  summary: string;
-  icon: IconName;
-  accent: string;
-  highlights: { label: string; detail: string }[];
-  tip: string;
+  body: string;
+  interactHint: string;
+  preferredSide: 'right' | 'left' | 'bottom' | 'top';
   showVehiclePreview?: boolean;
   actions: GuideAction[];
 }
 
-const GUIDE_STEPS: GuideStepDef[] = [
+const TOUR_STEPS: TourStepDef[] = [
   {
-    id: 'explore-3d',
-    tabLabel: '3D Map',
-    kicker: 'Step 1 of 8 · Campus & Corridor',
-    title: 'Explore UM & KL Sentral in 3D',
-    summary:
-      'Orbit, tilt, and inspect every Universiti Malaya faculty, residential college, PPUM, UMSC, Wisma R&D, plus 3D rail and bus stations stretching to Mid Valley, Bangsar, and KL Sentral.',
-    icon: 'box',
-    accent: '#1a73e8',
-    highlights: [
-      {
-        label: '3D Extruded Buildings & Stations',
-        detail: 'Tap any building or rail station to open its height, wheelchair access, hours, and instant navigation card.',
-      },
-      {
-        label: 'Google Maps & Street View Links',
-        detail: 'Every inspected building or place includes direct Google Maps and Street View launch links.',
-      },
-      {
-        label: 'Quick 2D / 3D & Compass Controls',
-        detail: 'Right toolbar toggles 3D tilt, zooms smoothly, centers GPS, and resets map bearing north.',
-      },
-    ],
-    tip: 'Drag with two fingers (or right-drag on desktop) to tilt and orbit the 3D campus skyline.',
+    id: 'search',
+    tourKey: 'search-bar',
+    shortLabel: 'Search',
+    title: 'Instant campus search',
+    body: 'Find any faculty, room (DK1, BK2), residential college, gate, or LRT/MRT station. Filter chips right below narrow results fast.',
+    interactHint: 'Tap the highlighted search bar to try searching.',
+    preferredSide: 'bottom',
+    actions: [{ id: 'focus-search', label: 'Focus search', icon: 'search', primary: true }],
+  },
+  {
+    id: 'explore',
+    tourKey: 'explore',
+    shortLabel: 'Explore',
+    title: 'Campus zones & Indoor 3D',
+    body: 'Browse faculties, colleges, and institutes sorted by campus zone. Select any building with rooms to inspect floors and X-Ray cutaway.',
+    interactHint: 'Click Explore here or preview an Indoor 3D building directly.',
+    preferredSide: 'right',
     actions: [
-      { id: 'toggle-3d', label: 'Toggle 2D / 3D', icon: 'box', primary: true, peekAfter: true },
-      { id: 'reset-campus', label: 'Center on UM', icon: 'reset', peekAfter: true },
+      { id: 'inspect-indoor', label: 'Try Indoor 3D', icon: 'door', primary: true },
+      { id: 'open-explore', label: 'Open Explore', icon: 'zones' },
     ],
   },
   {
-    id: 'search-discovery',
-    tabLabel: 'Search',
-    kicker: 'Step 2 of 8 · Instant Discovery',
-    title: 'Smart Search, Categories & Nearby Picks',
-    summary:
-      'Find any lecture hall, faculty, residential college, campus gate, rapidKL station, or student spot in milliseconds using the top search bar and category filters.',
-    icon: 'search',
-    accent: '#0f766e',
-    highlights: [
-      {
-        label: 'Buildings, Rooms & Transit Stops',
-        detail: 'Search by room code (e.g. DK1, BK2), faculty acronym (FSKTM, FK, UM Central), or station code (KJ15, KG12).',
-      },
-      {
-        label: 'Category Filter Chips',
-        detail: 'Narrow results cleanly to Faculties, Colleges, Libraries, Medical, Transit, or Food & Cafes.',
-      },
-      {
-        label: 'Nearby Recommendations',
-        detail: 'Empty search displays nearby campus essentials and scenic jogging loops sorted by distance.',
-      },
-    ],
-    tip: 'Click any item in the left Explore drawer to sync the 3D camera straight to that campus zone.',
+    id: 'view-3d',
+    tourKey: 'tool-3d',
+    shortLabel: '2D / 3D',
+    title: '3D campus & station skyline',
+    body: 'Switch between tilted 3D campus extrusions (including LRT/MRT and bus hubs) and a flat top-down 2D view. Right-drag or two-finger drag to orbit.',
+    interactHint: 'Click the highlighted 3D/2D button on the toolbar to toggle.',
+    preferredSide: 'left',
     actions: [
-      { id: 'open-explore', label: 'Open Explore Zones', icon: 'zones', primary: true },
-      { id: 'focus-search', label: 'Jump to Search', icon: 'search' },
+      { id: 'toggle-3d', label: 'Switch 2D / 3D', icon: 'box', primary: true, peekAfter: true },
+      { id: 'reset-campus', label: 'Reset view', icon: 'reset', peekAfter: true },
     ],
   },
   {
-    id: 'indoor-xray',
-    tabLabel: 'Indoor 3D',
-    kicker: 'Step 3 of 8 · Cutaway & Floors',
-    title: 'Indoor 3D Rooms & X-Ray Floor Switcher',
-    summary:
-      'Step inside major campus buildings with floor-by-floor 3D room layouts and X-Ray roof cutaway mode so you can locate specific lecture halls and labs.',
-    icon: 'door',
-    accent: '#7c3aed',
-    highlights: [
-      {
-        label: 'Floor-by-Floor Selector',
-        detail: 'Pick Ground (G), Level 1, Level 2, or All Floors to isolate rooms on your target storey.',
-      },
-      {
-        label: 'X-Ray Cutaway Mode',
-        detail: 'Turns the exterior shell translucent so interior 3D rooms glow clearly from above.',
-      },
-      {
-        label: 'Room-Level Navigation',
-        detail: 'Tap any indoor hall or lab to route right to that building entrance and floor.',
-      },
-    ],
-    tip: 'Look for the "Indoor 3D" tag on buildings like DTC, FSKTM, Faculty of Engineering, and Perpustakaan Utama.',
+    id: 'routes',
+    tourKey: 'routes',
+    shortLabel: 'Routes',
+    title: 'Directions, Scenic & KL Traffic',
+    body: 'Plan Walk, Bike, Bus, or Drive routes with multi-stop waypoints, step-free paths, live traffic ETAs, elevation hills, and scenic sights along steps.',
+    interactHint: 'Click Routes to open the planner and compare modes.',
+    preferredSide: 'right',
     actions: [
-      { id: 'inspect-indoor', label: 'Inspect Indoor 3D Example', icon: 'door', primary: true },
-      { id: 'open-explore', label: 'Browse All Zones', icon: 'zones' },
+      { id: 'open-directions', label: 'Open planner', icon: 'directions', primary: true },
+      { id: 'toggle-traffic', label: 'Traffic layer', icon: 'car', peekAfter: true },
     ],
   },
   {
-    id: 'routing-traffic',
-    tabLabel: 'Directions',
-    kicker: 'Step 4 of 8 · Routing & KL Traffic',
-    title: 'Walk, Bike, Transit, Scenic & Drive Routing',
-    summary:
-      'Plan trips across UM paths and Kuala Lumpur roads with multi-stop waypoints, step-free paths, extra green scenic routes, clickable ghost alternatives, and live traffic ETAs.',
-    icon: 'directions',
-    accent: '#ea580c',
-    highlights: [
-      {
-        label: '4 Modes + Multi-Stop Optimizer',
-        detail: 'Compare Walk, Bike, Transit, and Drive times side by side. Add extra stops and auto-optimize order.',
-      },
-      {
-        label: 'Scenic Green & Step-Free Toggles',
-        detail: 'Scenic mode adds extra shaded tree-canopy and lakeside alternatives; Step-Free avoids stairs.',
-      },
-      {
-        label: 'Live KL Corridor Traffic',
-        detail: 'Color-coded congestion flow along Federal Hwy, Jalan Universiti & Sprint adjusts driving ETAs.',
-      },
-    ],
-    tip: 'Tap faded ghost alternative lines directly on the map or pick route cards to switch paths.',
-    actions: [
-      { id: 'open-directions', label: 'Open Route Planner', icon: 'directions', primary: true },
-      { id: 'toggle-traffic', label: 'Toggle Traffic Layer', icon: 'car', peekAfter: true },
-    ],
+    id: 'draw',
+    tourKey: 'tool-draw',
+    shortLabel: 'Draw',
+    title: 'Draw custom loops & overview',
+    body: 'Tap points on the map to sketch walking, cycling, or jogging loops snapped to UM paths, then inspect the elevation curve or run live navigation.',
+    interactHint: 'Click the highlighted pen tool to start sketching.',
+    preferredSide: 'left',
+    actions: [{ id: 'open-draw', label: 'Open Draw tool', icon: 'draw', primary: true }],
   },
   {
-    id: 'draw-nav',
-    tabLabel: 'Draw & Nav',
-    kicker: 'Step 5 of 8 · Custom Loops & Live GPS',
-    title: 'Draw Routes, Fly-Throughs & Live Turn-by-Turn',
-    summary:
-      'Sketch your own walking, cycling, or jogging route right on the 3D map, preview every turn with interactive elevation charts, or run live turn-by-turn navigation.',
-    icon: 'draw',
-    accent: '#0284c7',
-    highlights: [
-      {
-        label: 'Custom Route Sketching',
-        detail: 'Tap anywhere to place anchors with Snap-to-Paths, Undo, Reverse, or Close Loop into a jogging circuit.',
-      },
-      {
-        label: 'Route Overview & Elevation Chart',
-        detail: 'Scrub along the terrain profile (1× or 3× speed) to inspect hills and steep climbs beforehand.',
-      },
-      {
-        label: 'Live Turn-by-Turn + Share / PNG',
-        detail: 'Follow real-time GPS (or simulate step-by-step), auto-reroute off-path, or export PNG cards & share links.',
-      },
-    ],
-    tip: 'Tap "Overview" on any planned or drawn route to preview turns with 3D camera tracking.',
-    actions: [
-      { id: 'open-draw', label: 'Open Draw Route Tool', icon: 'draw', primary: true },
-    ],
-  },
-  {
-    id: 'live-transit',
-    tabLabel: 'Transit',
-    kicker: 'Step 6 of 8 · Shuttles, RapidKL & Rail',
-    title: 'Live UM Shuttles, RapidKL Feeders & Rail',
-    summary:
-      'Track all 7 color-coded UM free shuttles, RapidKL feeders T789 & T815, plus LRT Kelana Jaya and MRT Kajang trains live along exact OpenStreetMap tracks and roads.',
-    icon: 'bus',
-    accent: '#d97706',
-    highlights: [
-      {
-        label: 'Color-Coded Fleet Symbols',
-        detail: 'UM Shuttles A–E each carry a unique circle color; T789 (orange) & T815 (indigo) use feeder coach badges; LRT/MRT use sleek rail carriages.',
-      },
-      {
-        label: 'Live GPS + MYT Operating Hours',
-        detail: 'Syncs with Malaysia open-data RapidKL GPS and follows UM Mon–Fri hours including Friday 12:30–14:30 prayer breaks.',
-      },
-      {
-        label: 'One-Tap Interchange Jumps',
-        detail: 'Tap interchanges at LRT Universiti, MRT Phileo Damansara, or KL Sentral to switch lines and inspect stops.',
-      },
-    ],
-    tip: 'Tap any moving vehicle on the map (or in the Transit drawer) to lock onto its next stop and ETA.',
+    id: 'transit',
+    tourKey: 'transit',
+    shortLabel: 'Transit',
+    title: 'Live Shuttles, RapidKL & Rail',
+    body: 'Track color-coded UM Shuttles (A–E), RapidKL T789 (orange) & T815 (indigo), and Kelana Jaya / Kajang trains synced with MYT timetables.',
+    interactHint: 'Click Transit to browse lines, interchanges, and live vehicles.',
+    preferredSide: 'right',
     showVehiclePreview: true,
-    actions: [
-      { id: 'open-transit', label: 'Open Transit & Rail', icon: 'bus', primary: true },
-    ],
+    actions: [{ id: 'open-transit', label: 'Open Transit', icon: 'bus', primary: true }],
   },
   {
-    id: 'env-maps',
-    tabLabel: 'Weather & Topo',
-    kicker: 'Step 7 of 8 · Environmental Maps',
-    title: 'Weather, Air Quality, Topography & Elevation',
-    summary:
-      'Switch basemaps from the bottom-right Map Type button or top Conditions Bar to view live rain & heat islands, US AQI air quality, or slope grades and contours.',
-    icon: 'mountain',
-    accent: '#059669',
-    highlights: [
-      {
-        label: 'Weather (Rain Radar & Urban Heat)',
-        detail: 'Switch sub-views between rain clouds/wind and canopy-cooled vs sun-exposed heat maps across UM.',
-      },
-      {
-        label: 'Topography & Elevation Relief',
-        detail: 'View 5m/10m contour lines, named campus ridge peaks, and color-graded hill steepness.',
-      },
-      {
-        label: 'Air Quality + Tap-Anywhere Probe',
-        detail: 'Explore 9-station US AQI & PM2.5 readings and tap anywhere on the map to read exact elevation, slope %, or local weather.',
-      },
-    ],
-    tip: 'Tap anywhere on the 3D map while Weather, Topography, or Air Quality is open to drop an instant probe pin.',
+    id: 'overlays',
+    tourKey: 'tool-map-type',
+    fallbackTourKey: 'conditions',
+    shortLabel: 'Overlays',
+    title: 'Weather, Topo, AQI & Satellite',
+    body: 'Open Map Type (or tap the live Conditions bar) to switch to Weather rain/heat maps, Topography slopes & contours, Elevation DEM, or US AQI.',
+    interactHint: 'Click Map Type here, then tap anywhere on the map to probe.',
+    preferredSide: 'left',
     actions: [
-      { id: 'env-weather', label: 'Weather Map', icon: 'cloudRain', primary: true, peekAfter: true },
-      { id: 'env-topo', label: 'Topography', icon: 'layers', peekAfter: true },
-      { id: 'env-aqi', label: 'Air Quality', icon: 'wind', peekAfter: true },
+      { id: 'env-weather', label: 'Weather', icon: 'cloudRain', primary: true, peekAfter: true },
+      { id: 'env-topo', label: 'Topo', icon: 'layers', peekAfter: true },
+      { id: 'env-aqi', label: 'AQI', icon: 'wind', peekAfter: true },
       { id: 'env-standard', label: 'Standard', icon: 'mapType', peekAfter: true },
     ],
   },
   {
-    id: 'community-layers',
-    tabLabel: 'Community',
-    kicker: 'Step 8 of 8 · Reports, Places & Settings',
-    title: 'Community Hub, Map Layers, Theme & Saved',
-    summary:
-      'Report live campus hazards, contribute everyday UM spots from Google Maps links or KML/CSV, customize visible map layers, switch Light/Dark themes, and save favorite stops.',
-    icon: 'community',
-    accent: '#dc2626',
-    highlights: [
-      {
-        label: 'Live Campus Reports',
-        detail: 'Post or confirm shuttle delays, blocked footpaths, road closures, and rain/crowd alerts directly on the map.',
-      },
-      {
-        label: 'Verified Places & Google Maps Import',
-        detail: 'Add campus cafes, shortcuts, or ATMs via map tap, Google Maps URL, KML, GeoJSON, or CSV; optionally sign in with Google to sync.',
-      },
-      {
-        label: 'Map Layers, Dark Mode & Saved Places',
-        detail: 'Toggle buildings, jogging loops, parks, transit, or traffic in Map Layers; bookmark go-to places in Saved.',
-      },
-    ],
-    tip: 'Use the Light/Dark moon button on the right dock anytime for night-friendly campus cartography.',
+    id: 'community',
+    tourKey: 'community',
+    shortLabel: 'Community',
+    title: 'Community Hub, Layers & Theme',
+    body: 'Post or confirm live shuttle and path reports, add campus spots from Google Maps links, toggle Map Layers, or switch Light/Dark cartography.',
+    interactHint: 'Click Community here, or toggle Dark mode from the right dock.',
+    preferredSide: 'right',
     actions: [
-      { id: 'open-community', label: 'Open Community', icon: 'community', primary: true },
-      { id: 'open-layers', label: 'Map Layers', icon: 'layers' },
-      { id: 'open-saved', label: 'Saved Places', icon: 'bookmark' },
+      { id: 'open-community', label: 'Open Hub', icon: 'community', primary: true },
+      { id: 'open-layers', label: 'Layers', icon: 'layers' },
       { id: 'toggle-dark', label: 'Light / Dark', icon: 'moon', peekAfter: true },
     ],
   },
 ];
+
+interface TargetRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  right: number;
+  bottom: number;
+  cx: number;
+  cy: number;
+}
+
+interface PopoverGeometry {
+  left: number;
+  top: number;
+  arrowSide: 'left' | 'right' | 'top' | 'bottom' | 'none';
+  arrowOffsetPx: number;
+}
+
+function findVisibleTarget(tourKey: string, fallbackKey?: string): TargetRect | null {
+  const tryFind = (key: string): TargetRect | null => {
+    const els = document.querySelectorAll<HTMLElement>(`[data-tour="${key}"]`);
+    for (const el of els) {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= 8 && r.height >= 8) {
+        return {
+          left: r.left,
+          top: r.top,
+          width: r.width,
+          height: r.height,
+          right: r.right,
+          bottom: r.bottom,
+          cx: r.left + r.width / 2,
+          cy: r.top + r.height / 2,
+        };
+      }
+    }
+    return null;
+  };
+  return tryFind(tourKey) ?? (fallbackKey ? tryFind(fallbackKey) : null);
+}
+
+function computePopoverGeometry(
+  rect: TargetRect | null,
+  preferredSide: TourStepDef['preferredSide'],
+  popWidth: number,
+  popHeight: number,
+): PopoverGeometry {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const pad = 12;
+  const gap = 14;
+
+  if (!rect) {
+    return {
+      left: Math.max(pad, Math.round((vw - popWidth) / 2)),
+      top: Math.max(pad, Math.round((vh - popHeight) / 2)),
+      arrowSide: 'none',
+      arrowOffsetPx: 0,
+    };
+  }
+
+  const clampX = (x: number) => Math.max(pad, Math.min(vw - popWidth - pad, x));
+  const clampY = (y: number) => Math.max(pad, Math.min(vh - popHeight - pad, y));
+
+  const tryPlace = (side: 'right' | 'left' | 'bottom' | 'top'): PopoverGeometry | null => {
+    if (side === 'right' && rect.right + gap + popWidth + pad <= vw) {
+      const top = clampY(rect.cy - Math.min(popHeight * 0.4, 110));
+      return {
+        left: Math.round(rect.right + gap),
+        top: Math.round(top),
+        arrowSide: 'left',
+        arrowOffsetPx: Math.round(Math.max(18, Math.min(popHeight - 18, rect.cy - top))),
+      };
+    }
+    if (side === 'left' && rect.left - gap - popWidth >= pad) {
+      const top = clampY(rect.cy - Math.min(popHeight * 0.45, 120));
+      return {
+        left: Math.round(rect.left - gap - popWidth),
+        top: Math.round(top),
+        arrowSide: 'right',
+        arrowOffsetPx: Math.round(Math.max(18, Math.min(popHeight - 18, rect.cy - top))),
+      };
+    }
+    if (side === 'bottom' && rect.bottom + gap + popHeight + pad <= vh) {
+      const left = clampX(rect.cx - popWidth / 2);
+      return {
+        left: Math.round(left),
+        top: Math.round(rect.bottom + gap),
+        arrowSide: 'top',
+        arrowOffsetPx: Math.round(Math.max(20, Math.min(popWidth - 20, rect.cx - left))),
+      };
+    }
+    if (side === 'top' && rect.top - gap - popHeight >= pad) {
+      const left = clampX(rect.cx - popWidth / 2);
+      return {
+        left: Math.round(left),
+        top: Math.round(rect.top - gap - popHeight),
+        arrowSide: 'bottom',
+        arrowOffsetPx: Math.round(Math.max(20, Math.min(popWidth - 20, rect.cx - left))),
+      };
+    }
+    return null;
+  };
+
+  // On narrow viewports prefer top/bottom before left/right so popover fits cleanly
+  const order: ('right' | 'left' | 'bottom' | 'top')[] =
+    vw <= 640
+      ? [
+          rect.cy > vh * 0.5 ? 'top' : 'bottom',
+          rect.cy > vh * 0.5 ? 'bottom' : 'top',
+          preferredSide === 'left' ? 'left' : 'right',
+        ]
+      : [preferredSide, 'bottom', 'top', 'left', 'right'];
+
+  for (const s of order) {
+    const res = tryPlace(s);
+    if (res) return res;
+  }
+
+  // Fallback inside viewport, pointing top/bottom toward target
+  const placeAbove = rect.cy > vh * 0.55;
+  const left = clampX(rect.cx - popWidth / 2);
+  const top = placeAbove
+    ? Math.max(pad, rect.top - gap - popHeight)
+    : Math.min(vh - popHeight - pad, rect.bottom + gap);
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    arrowSide: placeAbove ? 'bottom' : 'top',
+    arrowOffsetPx: Math.round(Math.max(20, Math.min(popWidth - 20, rect.cx - left))),
+  };
+}
 
 interface AtlasGuideModalProps {
   open: boolean;
@@ -282,8 +281,61 @@ export function AtlasGuideModal({
   onClose,
 }: AtlasGuideModalProps) {
   const [stepIdx, setStepIdx] = useState(0);
-  const [viewMode, setViewMode] = useState<'tour' | 'index'>('tour');
   const [peeking, setPeeking] = useState(false);
+  const [targetRect, setTargetRect] = useState<TargetRect | null>(null);
+  const [popGeom, setPopGeom] = useState<PopoverGeometry>({
+    left: 24,
+    top: 84,
+    arrowSide: 'none',
+    arrowOffsetPx: 24,
+  });
+
+  const currentStep = TOUR_STEPS[stepIdx] ?? TOUR_STEPS[0];
+
+  const refreshMeasurement = useCallback(() => {
+    if (!open || peeking || typeof window === 'undefined') return;
+    const rect = findVisibleTarget(currentStep.tourKey, currentStep.fallbackTourKey);
+    setTargetRect(rect);
+
+    const vw = window.innerWidth;
+    const popWidth = Math.min(312, Math.max(250, vw - 24));
+    const estimatedHeight = currentStep.showVehiclePreview ? 320 : 252;
+    setPopGeom(computePopoverGeometry(rect, currentStep.preferredSide, popWidth, estimatedHeight));
+  }, [open, peeking, currentStep]);
+
+  useLayoutEffect(() => {
+    refreshMeasurement();
+  }, [refreshMeasurement]);
+
+  useEffect(() => {
+    if (!open || peeking) return;
+    const onResize = () => refreshMeasurement();
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onResize, true);
+    const id = window.setTimeout(refreshMeasurement, 60);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onResize, true);
+      window.clearTimeout(id);
+    };
+  }, [open, peeking, refreshMeasurement]);
+
+  useEffect(() => {
+    if (!open || peeking) return;
+    const PANEL_OPENING_KEYS = new Set(['explore', 'routes', 'transit', 'community', 'tool-draw']);
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('.tour-popover')) return;
+      if (
+        PANEL_OPENING_KEYS.has(currentStep.tourKey) &&
+        target.closest(`[data-tour="${currentStep.tourKey}"]`)
+      ) {
+        window.setTimeout(() => setPeeking(true), 60);
+      }
+    };
+    document.addEventListener('click', onDocClick);
+    return () => document.removeEventListener('click', onDocClick);
+  }, [open, peeking, currentStep.tourKey]);
 
   useEffect(() => {
     if (!open) {
@@ -292,14 +344,11 @@ export function AtlasGuideModal({
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (peeking) {
-          setPeeking(false);
-        } else {
-          onClose();
-        }
-      } else if (viewMode === 'tour' && !peeking) {
+        if (peeking) setPeeking(false);
+        else onClose();
+      } else if (!peeking) {
         if (e.key === 'ArrowRight') {
-          setStepIdx((i) => Math.min(GUIDE_STEPS.length - 1, i + 1));
+          setStepIdx((i) => Math.min(TOUR_STEPS.length - 1, i + 1));
         } else if (e.key === 'ArrowLeft') {
           setStepIdx((i) => Math.max(0, i - 1));
         }
@@ -307,11 +356,9 @@ export function AtlasGuideModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, peeking, viewMode, onClose]);
+  }, [open, peeking, onClose]);
 
   if (!open) return null;
-
-  const currentStep = GUIDE_STEPS[stepIdx] ?? GUIDE_STEPS[0];
 
   const handleActionClick = (action: GuideAction) => {
     onExecuteAction(action.id);
@@ -324,12 +371,12 @@ export function AtlasGuideModal({
 
   if (peeking) {
     return (
-      <div className="guide-peek-bar m3-panel" role="region" aria-label="Interactive guide minimized">
+      <div className="guide-peek-bar m3-panel" role="region" aria-label="Tour minimized">
         <div className="guide-peek-bar__info">
           <span className="guide-peek-bar__step m3-mono">
-            {stepIdx + 1}/{GUIDE_STEPS.length}
+            {stepIdx + 1}/{TOUR_STEPS.length}
           </span>
-          <span className="guide-peek-bar__title">{currentStep.tabLabel}</span>
+          <span className="guide-peek-bar__title">{currentStep.shortLabel}</span>
           <span className="guide-peek-bar__state">
             {is3D ? '3D' : '2D'} · {darkMode ? 'Dark' : 'Light'}
             {envOverlay !== 'none' ? ` · ${envOverlay}` : ''}
@@ -341,7 +388,7 @@ export function AtlasGuideModal({
             className="m3-btn m3-btn--tonal m3-btn--sm"
             onClick={() => setPeeking(false)}
           >
-            Resume guide
+            Back to tour
           </button>
           <button
             type="button"
@@ -356,292 +403,191 @@ export function AtlasGuideModal({
     );
   }
 
+  // Spotlight cutout padding around the real UI control
+  const haloPad = 6;
+  const cut = targetRect
+    ? {
+        left: Math.max(0, Math.round(targetRect.left - haloPad)),
+        top: Math.max(0, Math.round(targetRect.top - haloPad)),
+        right: Math.min(window.innerWidth, Math.round(targetRect.right + haloPad)),
+        bottom: Math.min(window.innerHeight, Math.round(targetRect.bottom + haloPad)),
+      }
+    : null;
+
   return (
-    <div
-      className="guide-scrim"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Interactive UM 3D Atlas Guide"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="guide-modal m3-panel">
-        <div className="guide-modal__head">
-          <div className="guide-modal__title-wrap">
-            <span className="guide-modal__brand-icon" style={{ color: currentStep.accent }}>
-              <Icon name="help" size={18} />
+    <div className="tour-overlay" role="dialog" aria-label="Interactive feature tour">
+      {/* 4 non-overlapping backdrop panels leave the highlighted live button unobstructed */}
+      {cut ? (
+        <>
+          <div
+            className="tour-backdrop"
+            style={{ left: 0, top: 0, right: 0, height: cut.top }}
+            aria-hidden="true"
+          />
+          <div
+            className="tour-backdrop"
+            style={{ left: 0, top: cut.bottom, right: 0, bottom: 0 }}
+            aria-hidden="true"
+          />
+          <div
+            className="tour-backdrop"
+            style={{ left: 0, top: cut.top, width: cut.left, height: Math.max(0, cut.bottom - cut.top) }}
+            aria-hidden="true"
+          />
+          <div
+            className="tour-backdrop"
+            style={{
+              left: cut.right,
+              top: cut.top,
+              right: 0,
+              height: Math.max(0, cut.bottom - cut.top),
+            }}
+            aria-hidden="true"
+          />
+          <div
+            className="tour-cutout-ring"
+            style={{
+              left: cut.left,
+              top: cut.top,
+              width: Math.max(0, cut.right - cut.left),
+              height: Math.max(0, cut.bottom - cut.top),
+            }}
+            aria-hidden="true"
+          />
+        </>
+      ) : (
+        <div className="tour-backdrop tour-backdrop--full" aria-hidden="true" />
+      )}
+
+      <div
+        className={`tour-popover m3-panel tour-popover--arrow-${popGeom.arrowSide}`}
+        style={{
+          left: popGeom.left,
+          top: popGeom.top,
+          width: Math.min(312, Math.max(250, window.innerWidth - 24)),
+        }}
+      >
+        {popGeom.arrowSide !== 'none' && (
+          <span
+            className={`tour-popover__arrow is-${popGeom.arrowSide}`}
+            style={
+              popGeom.arrowSide === 'left' || popGeom.arrowSide === 'right'
+                ? { top: popGeom.arrowOffsetPx }
+                : { left: popGeom.arrowOffsetPx }
+            }
+            aria-hidden="true"
+          />
+        )}
+
+        <div className="tour-popover__head">
+          <div className="tour-popover__step-dots" aria-label={`Step ${stepIdx + 1} of ${TOUR_STEPS.length}`}>
+            <span className="tour-popover__counter m3-mono">
+              {stepIdx + 1}/{TOUR_STEPS.length} · {currentStep.shortLabel}
             </span>
-            <div>
-              <h2 className="guide-modal__title">Interactive Atlas Guide</h2>
-              <p className="guide-modal__sub">
-                Walk through every tool on UM 3D Atlas or try features live
-              </p>
-            </div>
           </div>
-
-          <div className="guide-modal__head-controls">
-            <div className="guide-mode-switch" role="tablist" aria-label="Guide view mode">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'tour'}
-                className={`guide-mode-btn${viewMode === 'tour' ? ' is-active' : ''}`}
-                onClick={() => setViewMode('tour')}
-              >
-                Guided tour
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'index'}
-                className={`guide-mode-btn${viewMode === 'index' ? ' is-active' : ''}`}
-                onClick={() => setViewMode('index')}
-              >
-                All features
-              </button>
-            </div>
-
+          <div className="tour-popover__head-btns">
             <button
               type="button"
               className="m3-icon-btn m3-icon-btn--sm"
               onClick={() => setPeeking(true)}
-              aria-label="Minimize guide to view map"
-              title="Peek at live map"
+              aria-label="Minimize tour"
+              title="Minimize tour"
             >
-              <Icon name="eye" size={16} />
+              <Icon name="eye" size={14} />
             </button>
-
             <button
               type="button"
               className="m3-icon-btn m3-icon-btn--sm"
               onClick={onClose}
-              aria-label="Close interactive guide"
+              aria-label="Close tour"
             >
-              <Icon name="close" size={16} />
+              <Icon name="close" size={15} />
             </button>
           </div>
         </div>
 
-        {viewMode === 'tour' ? (
-          <>
-            <div className="guide-step-strip" role="tablist" aria-label="Tour chapters">
-              {GUIDE_STEPS.map((s, idx) => {
-                const active = idx === stepIdx;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    className={`guide-step-tab${active ? ' is-active' : ''}`}
-                    style={
-                      active
-                        ? {
-                            borderColor: s.accent,
-                            background: `${s.accent}14`,
-                            color: s.accent,
-                          }
-                        : undefined
-                    }
-                    onClick={() => setStepIdx(idx)}
-                  >
-                    <span className="guide-step-tab__num m3-mono">{idx + 1}</span>
-                    <span>{s.tabLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
+        <h3 className="tour-popover__title">{currentStep.title}</h3>
+        <p className="tour-popover__body">{currentStep.body}</p>
+        <p className="tour-popover__hint">{currentStep.interactHint}</p>
 
-            <div className="guide-modal__body m3-scroll">
-              <div className="guide-hero">
-                <div
-                  className="guide-hero__icon"
-                  style={{
-                    background: `${currentStep.accent}16`,
-                    color: currentStep.accent,
-                  }}
-                >
-                  <Icon name={currentStep.icon} size={22} />
-                </div>
-                <div className="guide-hero__text">
-                  <div className="guide-hero__kicker" style={{ color: currentStep.accent }}>
-                    {currentStep.kicker}
-                  </div>
-                  <h3 className="guide-hero__title">{currentStep.title}</h3>
-                  <p className="guide-hero__summary">{currentStep.summary}</p>
-                </div>
-              </div>
-
-              {currentStep.showVehiclePreview && (
-                <div className="guide-vehicle-showcase" aria-label="Live vehicle symbol legend">
-                  <div className="guide-vehicle-showcase__head">
-                    Map vehicle markers &amp; distinct route colors
-                  </div>
-                  <div className="guide-vehicle-showcase__grid">
-                    <div className="guide-vehicle-item">
-                      <TransitVehicleLogo kind="rapidkl-rail" color="#e11d48" size={20} />
-                      <div>
-                        <strong>LRT KJ</strong>
-                        <span>Rail carriage</span>
-                      </div>
-                    </div>
-                    <div className="guide-vehicle-item">
-                      <TransitVehicleLogo kind="rapidkl-rail" color="#059669" size={20} />
-                      <div>
-                        <strong>MRT KG</strong>
-                        <span>Rail carriage</span>
-                      </div>
-                    </div>
-                    <div className="guide-vehicle-item">
-                      <TransitVehicleLogo kind="rapidkl-feeder" color="#ea580c" size={20} />
-                      <div>
-                        <strong>T789</strong>
-                        <span>Orange coach</span>
-                      </div>
-                    </div>
-                    <div className="guide-vehicle-item">
-                      <TransitVehicleLogo kind="rapidkl-feeder" color="#4338ca" size={20} />
-                      <div>
-                        <strong>T815</strong>
-                        <span>Indigo coach</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="guide-shuttle-swatches">
-                    {[
-                      { code: 'A', color: '#2563eb' },
-                      { code: 'B', color: '#ca8a04' },
-                      { code: 'AB', color: '#9333ea' },
-                      { code: 'BA', color: '#db2777' },
-                      { code: 'C', color: '#16a34a' },
-                      { code: 'D', color: '#0891b2' },
-                      { code: 'E', color: '#dc2626' },
-                    ].map((sh) => (
-                      <span key={sh.code} className="guide-shuttle-swatch">
-                        <TransitVehicleLogo kind="um-shuttle" color={sh.color} size={18} />
-                        <span className="m3-mono">{sh.code}</span>
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="guide-highlights">
-                {currentStep.highlights.map((item) => (
-                  <div key={item.label} className="guide-highlight-item">
-                    <div className="guide-highlight-item__title">{item.label}</div>
-                    <div className="guide-highlight-item__detail">{item.detail}</div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="guide-tip">
-                <Icon name="compass" size={15} />
-                <span>{currentStep.tip}</span>
-              </div>
-
-              {currentStep.actions.length > 0 && (
-                <div className="guide-try-row">
-                  <span className="guide-try-row__label">Try it live</span>
-                  <div className="guide-try-row__btns">
-                    {currentStep.actions.map((act) => (
-                      <button
-                        key={act.id}
-                        type="button"
-                        className={`m3-btn m3-btn--sm ${act.primary ? 'm3-btn--filled' : 'm3-btn--tonal'}`}
-                        onClick={() => handleActionClick(act)}
-                      >
-                        <Icon name={act.icon} size={14} />
-                        <span>{act.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="guide-modal__foot">
-              <button
-                type="button"
-                className="m3-btn m3-btn--tonal guide-foot-btn"
-                onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
-                disabled={stepIdx === 0}
-              >
-                <Icon name="chevronLeft" size={15} />
-                <span>Previous</span>
-              </button>
-
-              <span className="guide-foot-progress m3-mono">
-                {stepIdx + 1} / {GUIDE_STEPS.length}
-              </span>
-
-              {stepIdx < GUIDE_STEPS.length - 1 ? (
-                <button
-                  type="button"
-                  className="m3-btn m3-btn--filled guide-foot-btn"
-                  onClick={() => setStepIdx((i) => Math.min(GUIDE_STEPS.length - 1, i + 1))}
-                >
-                  <span>Next</span>
-                  <Icon name="chevronRight" size={15} />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="m3-btn m3-btn--filled guide-foot-btn"
-                  onClick={onClose}
-                >
-                  <Icon name="check" size={15} />
-                  <span>Done</span>
-                </button>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="guide-modal__body guide-index-body m3-scroll">
-            <div className="guide-index-grid">
-              {GUIDE_STEPS.map((s, idx) => (
-                <div key={s.id} className="guide-index-card">
-                  <div className="guide-index-card__head">
-                    <span
-                      className="guide-index-card__icon"
-                      style={{ background: `${s.accent}16`, color: s.accent }}
-                    >
-                      <Icon name={s.icon} size={16} />
-                    </span>
-                    <div className="guide-index-card__titles">
-                      <span className="guide-index-card__num m3-mono">0{idx + 1}</span>
-                      <h4>{s.tabLabel}</h4>
-                    </div>
-                  </div>
-                  <p className="guide-index-card__desc">{s.summary}</p>
-                  <div className="guide-index-card__foot">
-                    <button
-                      type="button"
-                      className="m3-btn m3-btn--text m3-btn--sm"
-                      onClick={() => {
-                        setStepIdx(idx);
-                        setViewMode('tour');
-                      }}
-                    >
-                      View guide
-                    </button>
-                    {s.actions[0] && (
-                      <button
-                        type="button"
-                        className="m3-btn m3-btn--tonal m3-btn--sm"
-                        onClick={() => handleActionClick(s.actions[0])}
-                      >
-                        <Icon name={s.actions[0].icon} size={13} />
-                        <span>{s.actions[0].label}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
+        {currentStep.showVehiclePreview && (
+          <div className="tour-vehicle-key" aria-label="Vehicle marker key">
+            <span className="tour-vehicle-key__item">
+              <TransitVehicleLogo kind="rapidkl-rail" color="#e11d48" size={16} />
+              <span>LRT KJ</span>
+            </span>
+            <span className="tour-vehicle-key__item">
+              <TransitVehicleLogo kind="rapidkl-rail" color="#059669" size={16} />
+              <span>MRT KG</span>
+            </span>
+            <span className="tour-vehicle-key__item">
+              <TransitVehicleLogo kind="rapidkl-feeder" color="#ea580c" size={16} />
+              <span>T789</span>
+            </span>
+            <span className="tour-vehicle-key__item">
+              <TransitVehicleLogo kind="rapidkl-feeder" color="#4338ca" size={16} />
+              <span>T815</span>
+            </span>
+            <span className="tour-vehicle-key__item">
+              <TransitVehicleLogo kind="um-shuttle" color="#2563eb" size={16} />
+              <span>UM A–E</span>
+            </span>
           </div>
         )}
+
+        {currentStep.actions.length > 0 && (
+          <div className="tour-popover__actions">
+            {currentStep.actions.map((act) => (
+              <button
+                key={act.id}
+                type="button"
+                className={`m3-btn m3-btn--sm ${act.primary ? 'm3-btn--tonal' : 'm3-btn--outlined'}`}
+                onClick={() => handleActionClick(act)}
+              >
+                <Icon name={act.icon} size={13} />
+                <span>{act.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="tour-popover__foot">
+          <button
+            type="button"
+            className="m3-btn m3-btn--text m3-btn--sm"
+            onClick={onClose}
+          >
+            Skip
+          </button>
+
+          <div className="tour-popover__nav">
+            <button
+              type="button"
+              className="m3-btn m3-btn--outlined m3-btn--sm"
+              onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
+              disabled={stepIdx === 0}
+            >
+              Back
+            </button>
+            {stepIdx < TOUR_STEPS.length - 1 ? (
+              <button
+                type="button"
+                className="m3-btn m3-btn--filled m3-btn--sm"
+                onClick={() => setStepIdx((i) => Math.min(TOUR_STEPS.length - 1, i + 1))}
+              >
+                Next
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="m3-btn m3-btn--filled m3-btn--sm"
+                onClick={onClose}
+              >
+                Done
+              </button>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

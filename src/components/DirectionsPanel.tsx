@@ -7,6 +7,7 @@ import {
   computeWalkMetrics,
   type ModeComparison,
 } from '../utils/atlasUtils';
+import type { RouteScenicSight } from '../utils/scenicHighlights';
 import type {
   CampusWeatherReport,
   ComputedRoute,
@@ -36,6 +37,7 @@ interface DirectionsPanelProps {
   selectedRouteIndex?: number;
   routeName: string;
   elevationProfile: RouteElevationProfile | null;
+  scenicSights?: RouteScenicSight[];
   weather: CampusWeatherReport | null;
   modeComparison: ModeComparison;
   pickTarget: PickTarget;
@@ -233,6 +235,7 @@ export function DirectionsPanel({
   selectedRouteIndex = 0,
   routeName,
   elevationProfile,
+  scenicSights = [],
   weather,
   modeComparison,
   pickTarget,
@@ -304,7 +307,36 @@ export function DirectionsPanel({
   const [collapsed, setCollapsed] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [selectedStepIdx, setSelectedStepIdx] = useState<number | null>(null);
   const wasPickingRef = useRef(false);
+
+  useEffect(() => {
+    setSelectedStepIdx(null);
+  }, [route?.id, route?.totalDistanceM, route?.steps.length]);
+
+  const scenicByStep = useMemo(() => {
+    const map = new Map<number, RouteScenicSight[]>();
+    for (const sight of scenicSights) {
+      const list = map.get(sight.stepIndex);
+      if (list) list.push(sight);
+      else map.set(sight.stepIndex, [sight]);
+    }
+    return map;
+  }, [scenicSights]);
+
+  const stepCumulative = useMemo(() => {
+    if (!route || route.steps.length === 0) return [];
+    const totalDist = Math.max(1, route.totalDistanceM);
+    let accDist = 0;
+    return route.steps.map((st) => {
+      accDist += Math.max(0, st.distanceM);
+      const frac = Math.min(1, accDist / totalDist);
+      return {
+        cumDistM: accDist,
+        cumMin: Math.max(1, Math.round(route.estimatedMinutes * frac)),
+      };
+    });
+  }, [route]);
 
   useEffect(() => {
     if (open) setCollapsed(false);
@@ -832,7 +864,7 @@ export function DirectionsPanel({
             </div>
 
             {alternativeRoutes.length > 1 && (
-              <div className="route-alt-strip" role="listbox" aria-label="Alternative routes">
+              <div className="route-alt-strip m3-hscroll" role="listbox" aria-label="Alternative routes">
                 {alternativeRoutes.map((alt, idx) => {
                   const isSelected = idx === selectedRouteIndex;
                   const metaText =
@@ -939,87 +971,159 @@ export function DirectionsPanel({
             )}
 
             {elevationProfile && (
-              <ElevationProfileChart profile={elevationProfile} onFocusCoord={onFocusCoord} />
+              <ElevationProfileChart
+                profile={elevationProfile}
+                selectedStepIndex={selectedStepIdx}
+                onFocusCoord={onFocusCoord}
+              />
             )}
 
-            <div className="section" style={{ gap: 4 }}>
+            {(route.scenicUsed || scenicRoute) && scenicSights.length > 0 && (
+              <div className="route-scenic-block" aria-label="Places to see along this scenic route">
+                <div className="route-scenic-block__head">
+                  <span className="route-scenic-block__title">
+                    <Icon name="leaf" size={13} />
+                    <span>Places to see along route</span>
+                  </span>
+                  <span className="m3-mono m3-caption">{scenicSights.length} sights</span>
+                </div>
+                <div className="route-scenic-strip m3-hscroll">
+                  {scenicSights.map((sight) => (
+                    <button
+                      key={sight.id}
+                      type="button"
+                      className="route-scenic-card"
+                      onClick={() => {
+                        setSelectedStepIdx(sight.stepIndex);
+                        onFocusCoord(sight.coord);
+                      }}
+                      title={`${sight.name} — tap to view on 3D map`}
+                    >
+                      <span className="route-scenic-card__top">
+                        <span className="route-scenic-card__cat">{sight.categoryLabel}</span>
+                        <span className="route-scenic-card__dist m3-mono">
+                          {sight.distanceFromRouteM <= 25
+                            ? 'On path'
+                            : `${sight.distanceFromRouteM}m away`}
+                        </span>
+                      </span>
+                      <span className="route-scenic-card__name">{sight.name}</span>
+                      <span className="route-scenic-card__note">{sight.note}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="section" style={{ gap: 5 }}>
               <div className="section__title">
                 <span>Route steps</span>
                 <span className="m3-mono" style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>
-                  {route.steps.length}
+                  {route.steps.length} · {formatDistance(route.totalDistanceM)}
                 </span>
               </div>
               {route.steps.map((st, idx) => {
                 const meta = STEP_META[st.kind];
                 const isWaypoint = st.kind === 'waypoint';
                 const stepElev = elevationProfile?.stepElevations[idx] ?? null;
+                const cumInfo = stepCumulative[idx];
+                const stepSights = (route.scenicUsed || scenicRoute) ? scenicByStep.get(idx) ?? [] : [];
+                const isActive = selectedStepIdx === idx;
                 return (
-                  <button
+                  <div
                     key={`${idx}-${st.instruction}`}
-                    type="button"
-                    className={`step${isWaypoint ? ' step--waypoint' : ''}`}
-                    onClick={() => onSelectStep(st)}
+                    className={`step-wrap${isActive ? ' is-active' : ''}${stepSights.length > 0 ? ' has-scenic' : ''}`}
                   >
-                    <span
-                      className={`step__badge${isWaypoint ? ' step__badge--waypoint' : ''}`}
-                      style={st.routeColor ? { background: st.routeColor, color: '#fff' } : undefined}
+                    <button
+                      type="button"
+                      className={`step${isWaypoint ? ' step--waypoint' : ''}${isActive ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setSelectedStepIdx(idx);
+                        onSelectStep(st);
+                      }}
                     >
-                      {isWaypoint && st.waypointIndex ? (
-                        <span className="m3-mono" style={{ fontSize: 11, fontWeight: 600 }}>
-                          {st.waypointIndex}
-                        </span>
-                      ) : (
-                        <Icon
-                          name={route.mode === 'bike' && (st.kind === 'road' || st.kind === 'footway') ? 'bike' : meta.icon}
-                          size={14}
-                        />
-                      )}
-                    </span>
-                    <span style={{ flex: 1, minWidth: 0 }}>
                       <span
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 8,
-                        }}
+                        className={`step__badge${isWaypoint ? ' step__badge--waypoint' : ''}`}
+                        style={st.routeColor ? { background: st.routeColor, color: '#fff' } : undefined}
                       >
-                        <span className="step__title">{st.instruction}</span>
-                        {st.distanceM > 0 && (
-                          <span className="m3-mono m3-caption" style={{ flexShrink: 0, fontSize: 10.5 }}>
-                            {formatDistance(st.distanceM)}
+                        {isWaypoint && st.waypointIndex ? (
+                          <span className="m3-mono" style={{ fontSize: 11, fontWeight: 600 }}>
+                            {st.waypointIndex}
+                          </span>
+                        ) : (
+                          <Icon
+                            name={route.mode === 'bike' && (st.kind === 'road' || st.kind === 'footway') ? 'bike' : meta.icon}
+                            size={14}
+                          />
+                        )}
+                      </span>
+                      <span style={{ flex: 1, minWidth: 0 }}>
+                        <span className="step__top-row">
+                          <span className="step__title">{st.instruction}</span>
+                          {st.distanceM > 0 && (
+                            <span className="step__dist-badge m3-mono">
+                              {formatDistance(st.distanceM)}
+                            </span>
+                          )}
+                        </span>
+                        <span className="step__meta">
+                          <span className="step__route">{st.routeCode || meta.label}</span>
+                          <span className="step__detail-text">{st.detail}</span>
+                          {cumInfo && st.distanceM > 0 && (
+                            <span className="step__cum m3-mono">
+                              @ {formatDistance(cumInfo.cumDistM)} · ~{cumInfo.cumMin}m
+                            </span>
+                          )}
+                        </span>
+                        {stepElev && (stepElev.hillTag || Math.abs(stepElev.deltaM) >= 3) && (
+                          <span
+                            className={`step__grade m3-mono${
+                              stepElev.hillTag === 'steep-climb'
+                                ? ' is-steep-climb'
+                                : stepElev.hillTag === 'steep-descent'
+                                  ? ' is-steep-descent'
+                                  : ''
+                            }`}
+                          >
+                            <Icon
+                              name={stepElev.deltaM >= 0 ? 'trendUp' : 'trendDown'}
+                              size={11}
+                            />
+                            {stepElev.hillTag === 'steep-climb'
+                              ? `Steep climb · +${Math.round(stepElev.deltaM)} m (${Math.abs(stepElev.gradePct).toFixed(0)}%)`
+                              : stepElev.hillTag === 'steep-descent'
+                                ? `Steep descent · −${Math.round(Math.abs(stepElev.deltaM))} m (${Math.abs(stepElev.gradePct).toFixed(0)}%)`
+                                : `${stepElev.deltaM > 0 ? '+' : '−'}${Math.round(Math.abs(stepElev.deltaM))} m (${Math.abs(stepElev.gradePct).toFixed(0)}%)`}
                           </span>
                         )}
                       </span>
-                      <span className="step__meta">
-                        <span className="step__route">{st.routeCode || meta.label}</span>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {st.detail}
-                        </span>
-                      </span>
-                      {stepElev && (stepElev.hillTag || Math.abs(stepElev.deltaM) >= 3) && (
-                        <span
-                          className={`step__grade m3-mono${
-                            stepElev.hillTag === 'steep-climb'
-                              ? ' is-steep-climb'
-                              : stepElev.hillTag === 'steep-descent'
-                                ? ' is-steep-descent'
-                                : ''
-                          }`}
-                        >
-                          <Icon
-                            name={stepElev.deltaM >= 0 ? 'trendUp' : 'trendDown'}
-                            size={11}
-                          />
-                          {stepElev.hillTag === 'steep-climb'
-                            ? `Steep climb · +${Math.round(stepElev.deltaM)} m (${Math.abs(stepElev.gradePct).toFixed(0)}%)`
-                            : stepElev.hillTag === 'steep-descent'
-                              ? `Steep descent · −${Math.round(Math.abs(stepElev.deltaM))} m (${Math.abs(stepElev.gradePct).toFixed(0)}%)`
-                              : `${stepElev.deltaM > 0 ? '+' : '−'}${Math.round(Math.abs(stepElev.deltaM))} m (${Math.abs(stepElev.gradePct).toFixed(0)}%)`}
-                        </span>
-                      )}
-                    </span>
-                  </button>
+                    </button>
+
+                    {stepSights.length > 0 && (
+                      <div className="step-scenic-callouts">
+                        {stepSights.map((sight) => (
+                          <button
+                            key={sight.id}
+                            type="button"
+                            className="step-scenic-pill"
+                            onClick={() => {
+                              setSelectedStepIdx(idx);
+                              onFocusCoord(sight.coord);
+                            }}
+                            title={`${sight.note} — view on 3D map`}
+                          >
+                            <Icon name="leaf" size={12} />
+                            <span className="step-scenic-pill__name">See: {sight.name}</span>
+                            <span className="step-scenic-pill__meta">
+                              {sight.categoryLabel} ·{' '}
+                              {sight.distanceFromRouteM <= 25 ? 'on path' : `${sight.distanceFromRouteM}m`}
+                            </span>
+                            <Icon name="locate" size={11} />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>

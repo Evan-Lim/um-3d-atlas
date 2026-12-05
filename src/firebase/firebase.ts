@@ -1,9 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  browserPopupRedirectResolver,
   getAuth,
+  getRedirectResult,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
+  type AuthError,
   type User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -17,6 +21,76 @@ export const auth = getAuth(app);
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export interface FirebaseAuthIssue {
+  code: string;
+  message: string;
+  isIframePopupBlocked: boolean;
+  unauthorizedDomain: string | null;
+}
+
+export function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function classifyAuthIssue(err: unknown): FirebaseAuthIssue | null {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as Partial<AuthError>).code || '')
+      : '';
+  const rawMessage = err instanceof Error ? err.message : String(err || '');
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return null;
+  }
+
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return {
+      code,
+      message: `Domain "${host}" is not authorized in Firebase Authentication yet.`,
+      isIframePopupBlocked: false,
+      unauthorizedDomain: host,
+    };
+  }
+
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment' ||
+    /popup-blocked|cross-origin|sandbox/i.test(rawMessage)
+  ) {
+    const inIframe = isEmbeddedIframe();
+    return {
+      code: code || 'auth/popup-blocked',
+      message: inIframe
+        ? 'Your browser or preview frame blocked the Google sign-in popup.'
+        : 'Browser blocked the Google sign-in popup. Allow popups for this site and try again.',
+      isIframePopupBlocked: inIframe,
+      unauthorizedDomain: null,
+    };
+  }
+
+  if (code === 'auth/network-request-failed') {
+    return {
+      code,
+      message: 'Network error while contacting Google sign-in. Check your connection.',
+      isIframePopupBlocked: false,
+      unauthorizedDomain: null,
+    };
+  }
+
+  return {
+    code: code || 'auth/unknown',
+    message: rawMessage || 'Could not open Google sign-in screen.',
+    isIframePopupBlocked: false,
+    unauthorizedDomain: null,
+  };
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -75,9 +149,38 @@ export function isAtlasAdminUser(user: User | null | undefined): boolean {
   return user.email.toLowerCase() === ADMIN_EMAIL;
 }
 
-export async function signInWithGoogleAccount(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+/**
+ * Initiates Google sign-in synchronously inside the user click gesture.
+ * Falls back to redirect sign-in on top-level windows when popups are blocked.
+ */
+export async function signInWithGoogleAccount(): Promise<User | null> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+    return result.user;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as Partial<AuthError>).code || '')
+        : '';
+    if (
+      !isEmbeddedIframe() &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function completeGoogleRedirectSignIn(): Promise<User | null> {
+  if (isEmbeddedIframe()) return null;
+  try {
+    const res = await getRedirectResult(auth, browserPopupRedirectResolver);
+    return res?.user ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function signOutAccount(): Promise<void> {

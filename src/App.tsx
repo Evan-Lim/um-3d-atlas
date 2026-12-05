@@ -26,11 +26,16 @@ import { CampusRouter, distMeters } from './routing/pathfinder';
 import { applyZonePalette, zoneKindLabel } from './theme';
 import {
   auth,
+  classifyAuthIssue,
+  completeGoogleRedirectSignIn,
   isAtlasAdminUser,
   signInWithGoogleAccount as signInWithGoogle,
   signOutAccount as signOutAtlas,
   testFirestoreConnection,
+  type FirebaseAuthIssue,
 } from './firebase/firebase';
+import { installHorizontalDragScroll } from './utils/horizontalDragScroll';
+import { findRouteScenicSights, type RouteScenicSight } from './utils/scenicHighlights';
 import {
   isReportCurrentlyActive,
   subscribeCampusReports,
@@ -220,6 +225,7 @@ export function App() {
   const [campusReports, setCampusReports] = useState<CampusReport[]>([]);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<FirebaseAuthIssue | null>(null);
   const [graphStats, setGraphStats] = useState({ nodes: 0, edges: 0 });
   const [routerReady, setRouterReady] = useState(false);
   const [mapCenterCoord, setMapCenterCoord] = useState<[number, number]>(UM_CENTER);
@@ -284,7 +290,9 @@ export function App() {
     installRuntimeProvenance();
     const handle = mountSelfHealingAttribution({ darkMode });
     attributionRef.current = handle;
+    const uninstallHScroll = installHorizontalDragScroll();
     return () => {
+      uninstallHScroll();
       handle.destroy();
       attributionRef.current = null;
     };
@@ -713,8 +721,10 @@ export function App() {
   // Firebase Auth listener + live Firestore subscriptions for community reports & UM places
   useEffect(() => {
     void testFirestoreConnection();
+    void completeGoogleRedirectSignIn();
     const unsubAuth = onAuthStateChanged(auth, (u) => {
       setAuthUser(u);
+      if (u) setAuthError(null);
     });
     return () => {
       unsubAuth();
@@ -738,14 +748,19 @@ export function App() {
   }, [isAdmin]);
 
   const handleGoogleSignIn = useCallback(async () => {
+    const authPromise = signInWithGoogle();
+    setAuthError(null);
     setAuthBusy(true);
     try {
-      const signedIn = await signInWithGoogle();
-      setLocationNotice(`Signed in as ${signedIn.displayName || signedIn.email || 'UM Student'}`);
+      const signedIn = await authPromise;
+      if (signedIn) {
+        setLocationNotice(`Signed in as ${signedIn.displayName || signedIn.email || 'UM Student'}`);
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in cancelled';
-      if (!/popup-closed|cancelled/i.test(msg)) {
-        setLocationNotice('Could not complete Google sign-in. Allow popups and try again.');
+      const issue = classifyAuthIssue(err);
+      if (issue) {
+        setAuthError(issue);
+        setLocationNotice(issue.message);
       }
     } finally {
       setAuthBusy(false);
@@ -1013,6 +1028,15 @@ export function App() {
     () => computeRouteElevationProfile(computedRoute, elevationGrid),
     [computedRoute, elevationGrid],
   );
+  const computedRouteScenicSights = useMemo<RouteScenicSight[]>(() => {
+    if (!computedRoute || (!computedRoute.scenicUsed && !scenicRoute)) return [];
+    return findRouteScenicSights(
+      computedRoute,
+      allCommunityPlaces,
+      context.parks,
+      context.water,
+    );
+  }, [computedRoute, scenicRoute, allCommunityPlaces, context.parks, context.water]);
   const customElevationProfile = useMemo(
     () => computeRouteElevationProfile(customComputedRoute, elevationGrid),
     [customComputedRoute, elevationGrid],
@@ -2803,6 +2827,7 @@ export function App() {
         <div className="rail-nav">
           <button
             type="button"
+            data-tour="explore"
             className={`rail-item rail-item--blue${zoneDirectoryOpen ? ' is-active' : ''}`}
             onClick={() => {
               setOverviewActive(false);
@@ -2818,6 +2843,7 @@ export function App() {
           </button>
           <button
             type="button"
+            data-tour="transit"
             className={`rail-item rail-item--amber${transitHubOpen || Boolean(highlightedTransitId) ? ' is-active' : ''}`}
             onClick={() => {
               setOverviewActive(false);
@@ -2833,6 +2859,7 @@ export function App() {
           </button>
           <button
             type="button"
+            data-tour="community"
             className={`rail-item rail-item--red${communityOpen ? ' is-active' : ''}`}
             onClick={() => {
               setOverviewActive(false);
@@ -2848,6 +2875,7 @@ export function App() {
           </button>
           <button
             type="button"
+            data-tour="saved"
             className={`rail-item rail-item--green${savedSheetOpen ? ' is-active' : ''}`}
             onClick={() => {
               setOverviewActive(false);
@@ -2863,6 +2891,7 @@ export function App() {
           </button>
           <button
             type="button"
+            data-tour="routes"
             className={`rail-item rail-item--blue${directionsOpen ? ' is-active' : ''}`}
             onClick={() => {
               if (directionsOpen) {
@@ -2900,7 +2929,16 @@ export function App() {
           togglePanel('layers');
         }}
         onToggleDraw={handleOpenDraw}
-        onOpenGuide={() => setGuideOpen((v) => !v)}
+        onOpenGuide={() =>
+          setGuideOpen((v) => {
+            const next = !v;
+            if (next) {
+              setOverviewActive(false);
+              closeActivePanel();
+            }
+            return next;
+          })
+        }
         onLocate={handleLocate}
         onToggle3D={() => setIs3D((v) => !v)}
         onToggleDarkMode={() => setDarkMode((v) => !v)}
@@ -3021,6 +3059,7 @@ export function App() {
           user={authUser}
           isAdmin={isAdmin}
           authBusy={authBusy}
+          authError={authError}
           reports={campusReports}
           livePlaces={liveCommunityPlaces}
           catalogPlaces={catalogPlaces}
@@ -3033,6 +3072,7 @@ export function App() {
           focusReportId={focusReportId}
           onSignIn={handleGoogleSignIn}
           onSignOut={handleGoogleSignOut}
+          onClearAuthError={() => setAuthError(null)}
           onTogglePickCoord={setCommunityPickMode}
           onClearPickedCoord={() => {
             setCommunityPickedCoord(null);
@@ -3103,6 +3143,7 @@ export function App() {
         selectedRouteIndex={selectedRouteIndex}
         routeName={routeName}
         elevationProfile={routeElevationProfile}
+        scenicSights={computedRouteScenicSights}
         weather={campusWeather}
         modeComparison={modeComparison}
         pickTarget={pickTarget}
@@ -3398,6 +3439,7 @@ export function App() {
       <nav className="app-mobilebar" aria-label="Primary navigation">
         <button
           type="button"
+          data-tour="explore"
           className={`mobile-bar__item mobile-bar__item--blue${zoneDirectoryOpen ? ' is-active' : ''}`}
           onClick={() => togglePanel('explore')}
           disabled={navActive}
@@ -3407,6 +3449,7 @@ export function App() {
         </button>
         <button
           type="button"
+          data-tour="transit"
           className={`mobile-bar__item mobile-bar__item--amber${transitHubOpen || Boolean(highlightedTransitId) ? ' is-active' : ''}`}
           onClick={() => togglePanel('transit')}
           disabled={navActive}
@@ -3416,6 +3459,7 @@ export function App() {
         </button>
         <button
           type="button"
+          data-tour="community"
           className={`mobile-bar__item mobile-bar__item--red${communityOpen ? ' is-active' : ''}`}
           onClick={() => togglePanel('community')}
           disabled={navActive}
@@ -3425,6 +3469,7 @@ export function App() {
         </button>
         <button
           type="button"
+          data-tour="saved"
           className={`mobile-bar__item mobile-bar__item--green${savedSheetOpen ? ' is-active' : ''}`}
           onClick={() => togglePanel('saved')}
           disabled={navActive}
@@ -3434,6 +3479,7 @@ export function App() {
         </button>
         <button
           type="button"
+          data-tour="routes"
           className={`mobile-bar__item mobile-bar__item--blue${directionsOpen ? ' is-active' : ''}`}
           onClick={() => {
             if (directionsOpen) {

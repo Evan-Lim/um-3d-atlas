@@ -214,7 +214,7 @@ export function TransitHubModal({
         </div>
       </div>
 
-      <div className="atlas-drawer__tabs" role="tablist" aria-label="Transit mode filter">
+      <div className="atlas-drawer__tabs m3-hscroll" role="tablist" aria-label="Transit mode filter">
         {(
           [
             { id: 'all', label: 'All', count: counts.all },
@@ -240,7 +240,7 @@ export function TransitHubModal({
         })}
       </div>
 
-      <div className="transit-line-strip" role="listbox" aria-label="Transit lines">
+      <div className="transit-line-strip m3-hscroll" role="listbox" aria-label="Transit lines">
         {filteredRoutes.map((route) => {
           const isSelected = activeRoute?.id === route.id;
           const kind = routeServiceKind(route);

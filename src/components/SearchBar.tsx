@@ -225,7 +225,7 @@ export function SearchBar({
 
   return (
     <div className="search-dock" ref={wrapRef}>
-      <div className={`search-pill${focused ? ' is-open' : ''}`}>
+      <div className={`search-pill${focused ? ' is-open' : ''}`} data-tour="search-bar">
         <Icon name="search" size={19} className="search-pill__lead" />
         <input
           ref={inputRef}
@@ -295,7 +295,7 @@ export function SearchBar({
       {/* Persistent M3 Filter Chips Bar on map when dropdown & inspector are closed */}
       {!focused && !hasLeftSheet && (
         <>
-          <div className="search-chips no-scrollbar" role="tablist" aria-label="Quick category filter">
+          <div className="search-chips m3-hscroll" role="tablist" aria-label="Quick category filter">
             {CHIPS.map((c) => {
               const selected = activeChip === c.id;
               return (
@@ -319,7 +319,7 @@ export function SearchBar({
 
           {recommendedPlaces.length > 0 && (
             <div
-              className="search-recs no-scrollbar"
+              className="search-recs m3-hscroll"
               aria-label={recommendationsNearby ? 'Recommended places near your location' : 'Suggested campus directions'}
             >
               <span className="search-recs__label">
@@ -359,7 +359,7 @@ export function SearchBar({
               ↑↓ Enter
             </span>
           </div>
-          <div className="search-filter-row no-scrollbar" role="tablist" aria-label="Search filters">
+          <div className="search-filter-row m3-hscroll" role="tablist" aria-label="Search filters">
             {CHIPS.map((c) => {
               const selected = activeChip === c.id;
               return (

@@ -189,7 +189,7 @@ export function InspectorPanel({
           <span className="sheet-handle__grip" />
         </button>
 
-        <div className="crumbs">
+        <div className="crumbs m3-hscroll">
           <button type="button" className="crumbs__btn" onClick={onResetCampus}>
             UM
           </button>
@@ -454,7 +454,7 @@ export function InspectorPanel({
                   </div>
                 )}
 
-                <div className="floor-strip">
+                <div className="floor-strip m3-hscroll">
                   <button
                     type="button"
                     className={`floor-chip${activeFloor === 'all' ? ' is-selected' : ''}`}

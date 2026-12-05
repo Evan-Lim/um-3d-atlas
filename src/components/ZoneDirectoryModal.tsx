@@ -157,7 +157,7 @@ export function ZoneDirectoryModal({
         </button>
       </div>
 
-      <div className="atlas-drawer__tabs" role="tablist" aria-label="Campus zone categories">
+      <div className="atlas-drawer__tabs m3-hscroll" role="tablist" aria-label="Campus zone categories">
         {TABS.map((tab) => {
           const selected = activeTab === tab.id;
           return (
