@@ -50,13 +50,16 @@ service cloud.firestore {
 
     function isValidReportDuration(category, durationHours, createdAt, expiresAt) {
       return durationHours is number && (
-        (category == 'shuttle_crowd' && durationHours >= 0.5 && durationHours <= 12 && expiresAt is timestamp && expiresAt > createdAt) ||
-        (category == 'facility_status' && durationHours >= 1 && durationHours <= 72 && expiresAt is timestamp && expiresAt > createdAt) ||
-        (category == 'path_access' && durationHours >= 1 && durationHours <= 720 && expiresAt is timestamp && expiresAt > createdAt) ||
-        (category == 'map_correction' && (
-          (durationHours == 0 && expiresAt == null) ||
-          (durationHours >= 24 && durationHours <= 2160 && expiresAt is timestamp && expiresAt > createdAt)
-        ))
+        (durationHours == 0 && expiresAt == null) ||
+        (
+          expiresAt is timestamp &&
+          expiresAt > createdAt && (
+            (category == 'shuttle_crowd' && durationHours >= 0.5 && durationHours <= 12) ||
+            (category == 'facility_status' && durationHours >= 1 && durationHours <= 72) ||
+            (category == 'path_access' && durationHours >= 1 && durationHours <= 720) ||
+            (category == 'map_correction' && durationHours >= 24 && durationHours <= 2160)
+          )
+        )
       );
     }
 

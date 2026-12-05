@@ -207,7 +207,10 @@ export async function createCampusReport(input: CreateCampusReportInput): Promis
 
   let durationHours =
     input.durationHours === undefined ? meta.defaultDurationHours : Number(input.durationHours);
-  if (input.category === 'map_correction' && durationHours === 0) {
+  if (!Number.isFinite(durationHours)) {
+    durationHours = meta.defaultDurationHours;
+  }
+  if (durationHours <= 0) {
     durationHours = 0;
   } else {
     durationHours = Math.min(
@@ -217,7 +220,7 @@ export async function createCampusReport(input: CreateCampusReportInput): Promis
   }
 
   const expiresAt =
-    input.category === 'map_correction' && durationHours === 0
+    durationHours === 0
       ? null
       : Timestamp.fromMillis(Date.now() + Math.round(durationHours * 3600 * 1000) + 60_000);
 

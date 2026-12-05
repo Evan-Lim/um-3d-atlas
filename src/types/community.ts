@@ -21,7 +21,7 @@ export type CommunityPlaceStatus = 'unverified' | 'verified' | 'rejected';
 
 export interface ReportDurationOption {
   label: string;
-  hours: number; // 0 means "Until resolved" (allowed for map_correction only)
+  hours: number; // 0 means "Unlimited (until resolved)"
 }
 
 export interface ReportCategoryMeta {
@@ -53,12 +53,14 @@ export const REPORT_CATEGORIES: Record<ReportCategory, ReportCategoryMeta> = {
     defaultDurationHours: 1,
     minDurationHours: 0.5,
     maxDurationHours: 12,
+    allowUntilResolved: true,
     durationOptions: [
       { label: '30m', hours: 0.5 },
       { label: '1h (Default)', hours: 1 },
       { label: '2h', hours: 2 },
       { label: '4h', hours: 4 },
       { label: '6h', hours: 6 },
+      { label: 'Unlimited', hours: 0 },
     ],
     placeholderTitle: 'e.g., Bus C queue long at KPS stop',
   },
@@ -70,12 +72,14 @@ export const REPORT_CATEGORIES: Record<ReportCategory, ReportCategoryMeta> = {
     defaultDurationHours: 6,
     minDurationHours: 1,
     maxDurationHours: 72,
+    allowUntilResolved: true,
     durationOptions: [
       { label: '2h', hours: 2 },
       { label: '6h (Default)', hours: 6 },
       { label: '12h', hours: 12 },
       { label: '24h', hours: 24 },
       { label: '3d', hours: 72 },
+      { label: 'Unlimited', hours: 0 },
     ],
     placeholderTitle: 'e.g., Main Library Level 2 study area full',
   },
@@ -87,12 +91,14 @@ export const REPORT_CATEGORIES: Record<ReportCategory, ReportCategoryMeta> = {
     defaultDurationHours: 72,
     minDurationHours: 1,
     maxDurationHours: 720,
+    allowUntilResolved: true,
     durationOptions: [
       { label: '6h', hours: 6 },
       { label: '24h', hours: 24 },
       { label: '3d (Default)', hours: 72 },
       { label: '7d', hours: 168 },
       { label: '30d', hours: 720 },
+      { label: 'Unlimited', hours: 0 },
     ],
     placeholderTitle: 'e.g., Covered walkway near FSKTM under repair',
   },
@@ -109,7 +115,7 @@ export const REPORT_CATEGORIES: Record<ReportCategory, ReportCategoryMeta> = {
       { label: '7d', hours: 168 },
       { label: '30d (Default)', hours: 720 },
       { label: '90d', hours: 2160 },
-      { label: 'Until resolved', hours: 0 },
+      { label: 'Unlimited', hours: 0 },
     ],
     placeholderTitle: 'e.g., Entrance moved to East Wing ground floor',
   },

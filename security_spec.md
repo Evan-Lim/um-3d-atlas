@@ -11,11 +11,13 @@
    - Anonymous and non-admin contributors may ONLY create `community_places` with `status == 'unverified'` and `confirmCount == 0`.
    - Anonymous and non-admin contributors may NEVER verify or reject `community_places`, dismiss `campus_reports` (`status = 'resolved'`) earlier than planned expiry, or delete reports/places.
    - Admin privileges belong exclusively to verified Google account `hyevanlim0183@gmail.com` (`email_verified == true`) or UIDs listed in `/admins/{uid}` (`isVerifiedUser()`).
-5. **Bounded Per-Category Report Durations**:
-   - `shuttle_crowd`: `0.5 <= durationHours <= 12` (expiresAt required)
-   - `facility_status`: `1 <= durationHours <= 72` (expiresAt required)
-   - `path_access`: `1 <= durationHours <= 720` (expiresAt required)
-   - `map_correction`: `durationHours == 0` (`expiresAt == null`) OR `24 <= durationHours <= 2160` (`expiresAt` required)
+5. **Bounded Per-Category or Unlimited Report Durations**:
+   - Any category may specify `durationHours == 0` with `expiresAt == null` (unlimited until resolved by an admin).
+   - Otherwise, positive finite durations require `expiresAt > createdAt` within category bounds:
+     - `shuttle_crowd`: `0.5 <= durationHours <= 12`
+     - `facility_status`: `1 <= durationHours <= 72`
+     - `path_access`: `1 <= durationHours <= 720`
+     - `map_correction`: `24 <= durationHours <= 2160`
 6. **Temporal Integrity & Immutability**: `createdAt == request.time` on create; `createdAt` and `authorUid` are immutable on update; `updatedAt == request.time` on update.
 7. **Atomic Single-Vote Enforcement**: Incrementing `confirmCount` or `resolveCount` by `+1` requires creating `/votes/{request.auth.uid}` atomically in the same batch (`existsAfter` / `getAfter`).
 8. **Terminal State Locking**: Non-admins cannot mutate `campus_reports` once `status == 'resolved'` or `community_places` once `status == 'rejected'`.
@@ -28,7 +30,7 @@
 4. **Shadow Field Injection**: User submits `community_places/pl2` with an undeclared ghost key `isOfficial: true`.
 5. **Email Spoofing Attack**: User with `email: "hyevanlim0183@gmail.com"` and `email_verified: false` (or anonymous account) attempts admin moderation.
 6. **Out-of-Bounds Coordinate Spam**: User submits a place at `lat: 40.7128, lng: -74.0060` (outside UM campus).
-7. **Duration Abuse Attack**: User creates a `shuttle_crowd` report with `durationHours: 99999` or `expiresAt: null`.
+7. **Duration Abuse Attack**: User creates a `shuttle_crowd` report with `durationHours: 99999`, negative `durationHours: -5`, or mismatched `durationHours: 6` with `expiresAt: null`.
 8. **Counter Inflation Without Vote**: User updates `campus_reports/rep1` setting `confirmCount: 500` without creating `/votes/{uid}`.
 9. **Double Voting Attack**: Anonymous or signed-in user tries to overwrite `/campus_reports/rep1/votes/{uid}` a second time.
 10. **Terminal State Resurrection**: Non-admin tries to flip a `resolved` report back to `active` or vote on a `rejected` place.

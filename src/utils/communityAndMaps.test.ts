@@ -140,7 +140,7 @@ runTest('builds zero-cost Google Maps place, Street View, and Directions deep li
   assert.ok(dirUrl.includes('destination=3.120900%2C101.653800'));
 });
 
-runTest('enforces distinct default durations and custom bounds across all 4 report categories', () => {
+runTest('enforces distinct default durations, unlimited option, and custom bounds across all 4 report categories', () => {
   assert.equal(REPORT_CATEGORIES.shuttle_crowd.defaultDurationHours, 1);
   assert.equal(REPORT_CATEGORIES.facility_status.defaultDurationHours, 6);
   assert.equal(REPORT_CATEGORIES.path_access.defaultDurationHours, 72);
@@ -148,6 +148,11 @@ runTest('enforces distinct default durations and custom bounds across all 4 repo
   for (const meta of Object.values(REPORT_CATEGORIES)) {
     assert.ok(meta.durationOptions.length >= 4);
     assert.ok(meta.maxDurationHours >= meta.defaultDurationHours);
+    assert.equal(meta.allowUntilResolved, true);
+    assert.ok(
+      meta.durationOptions.some((opt) => opt.hours === 0 && opt.label === 'Unlimited'),
+      `${meta.id} must offer an Unlimited duration option`,
+    );
   }
 });
 

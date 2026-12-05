@@ -92,7 +92,7 @@ const PLACE_CATEGORY_LIST: CommunityPlaceCategory[] = [
 ];
 
 function formatRemainingDuration(expiresAtMs: number | null): string {
-  if (expiresAtMs === null) return 'Until resolved';
+  if (expiresAtMs === null) return 'Unlimited';
   const diffMs = expiresAtMs - Date.now();
   if (diffMs <= 0) return 'Expired';
   const mins = Math.round(diffMs / 60_000);
@@ -334,8 +334,8 @@ export function CommunityHubSheet({
     let finalDurationHours = repDurationHours;
     if (repCustomDuration.trim()) {
       const parsed = Number(repCustomDuration.trim());
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        onNotify('Enter a valid custom duration in hours.');
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        onNotify('Enter 0 for unlimited or a positive number of hours.');
         return;
       }
       finalDurationHours = parsed;
@@ -825,12 +825,12 @@ export function CommunityHubSheet({
                   <div className="community-inline-input">
                     <input
                       type="number"
-                      min={repCategoryMeta.minDurationHours}
+                      min={0}
                       max={repCategoryMeta.maxDurationHours}
                       step="0.5"
                       value={repCustomDuration}
                       onChange={(e) => setRepCustomDuration(e.target.value)}
-                      placeholder={`Or custom hours (${repCategoryMeta.minDurationHours}–${repCategoryMeta.maxDurationHours}h)`}
+                      placeholder={`Or custom hours (${repCategoryMeta.minDurationHours}–${repCategoryMeta.maxDurationHours}h, 0 = unlimited)`}
                       aria-label="Custom report duration in hours"
                     />
                   </div>

@@ -46,7 +46,7 @@
         },
         "durationHours": {
           "type": "number",
-          "description": "Selected active duration in hours (0 allowed for until-resolved map corrections)."
+          "description": "Selected active duration in hours (0 for unlimited duration until resolved)."
         },
         "status": {
           "type": "string",
@@ -87,7 +87,7 @@
         "expiresAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Computed expiry timestamp (or null for until-resolved map corrections)."
+          "description": "Computed expiry timestamp (or null for unlimited reports)."
         }
       },
       "required": [
