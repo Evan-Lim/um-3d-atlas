@@ -127,8 +127,8 @@ export function buildElevationReliefOverlay(
 ): RasterOverlayBundle | null {
   if (typeof document === 'undefined' || grid.cols < 2 || grid.rows < 2) return null;
 
-  const width = 340;
-  const height = 310;
+  const width = 420;
+  const height = 340;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -170,9 +170,147 @@ export function buildElevationReliefOverlay(
   };
 }
 
+function computeSlopeAndShade(
+  grid: ElevationGridData,
+  u: number,
+  v: number,
+  cellSizeM: number,
+): { shade: number; slopePct: number; dzdx: number; dzdy: number } {
+  const du = 0.5;
+  const dv = 0.5;
+  const zW = sampleGridBilinear(grid, Math.max(0, u - du), v);
+  const zE = sampleGridBilinear(grid, Math.min(grid.cols - 1, u + du), v);
+  const zS = sampleGridBilinear(grid, u, Math.max(0, v - dv));
+  const zN = sampleGridBilinear(grid, u, Math.min(grid.rows - 1, v + dv));
+
+  const dzdx = (zE - zW) / (2 * du * cellSizeM);
+  const dzdy = (zN - zS) / (2 * dv * cellSizeM);
+  const slopePct = Math.hypot(dzdx, dzdy) * 100;
+
+  const exaggeration = 2.4;
+  const nx = -dzdx * exaggeration;
+  const ny = -dzdy * exaggeration;
+  const nz = 1.0;
+  const nLen = Math.hypot(nx, ny, nz);
+
+  const lx = -0.525;
+  const ly = 0.525;
+  const lz = 0.669;
+  const dot = (nx * lx + ny * ly + nz * lz) / nLen;
+  return { shade: clamp01(dot), slopePct, dzdx, dzdy };
+}
+
+export interface TerrainSlopeSample {
+  elevationM: number;
+  slopePct: number;
+  gradeTier: 'flat' | 'moderate' | 'steep';
+  gradeLabel: string;
+  gradeColor: string;
+  walkNote: string;
+}
+
 /**
- * Generates a crisp neutral topographic shaded-relief (hillshade) PNG data URL
- * designed to sit beneath contour lines and 3D campus buildings.
+ * Samples bilinear elevation and walkability slope grade (%) at any coordinate on the UM DEM.
+ */
+export function sampleTerrainSlopeAtCoord(
+  coord: [number, number],
+  grid: ElevationGridData | null,
+): TerrainSlopeSample | null {
+  if (!grid || grid.cols < 2 || grid.rows < 2) return null;
+  const [lon, lat] = coord;
+  if (lon < grid.minLon || lon > grid.maxLon || lat < grid.minLat || lat > grid.maxLat) {
+    return null;
+  }
+  const u = ((lon - grid.minLon) / (grid.maxLon - grid.minLon)) * (grid.cols - 1);
+  const v = ((lat - grid.minLat) / (grid.maxLat - grid.minLat)) * (grid.rows - 1);
+  const cellM = ((grid.maxLon - grid.minLon) * 111100) / Math.max(1, grid.cols - 1);
+
+  const elevationM = Number(sampleGridBilinear(grid, u, v).toFixed(1));
+  const { slopePct } = computeSlopeAndShade(grid, u, v, cellM);
+  const roundedSlope = Number(slopePct.toFixed(1));
+
+  if (roundedSlope >= 8) {
+    return {
+      elevationM,
+      slopePct: roundedSlope,
+      gradeTier: 'steep',
+      gradeLabel: 'Steep Climb',
+      gradeColor: '#d93025',
+      walkNote: 'Noticeable campus hill — consider UM shuttle or step-free bypass',
+    };
+  }
+  if (roundedSlope >= 4) {
+    return {
+      elevationM,
+      slopePct: roundedSlope,
+      gradeTier: 'moderate',
+      gradeLabel: 'Moderate Grade',
+      gradeColor: '#e37400',
+      walkNote: 'Gentle campus incline — comfortable walk, brisk climb on bike',
+    };
+  }
+  return {
+    elevationM,
+    slopePct: roundedSlope,
+    gradeTier: 'flat',
+    gradeLabel: 'Flat / Accessible',
+    gradeColor: '#1e8e3e',
+    walkNote: 'Level terrain — easy for walking, cycling, and wheelchairs',
+  };
+}
+
+/**
+ * Key named Universiti Malaya topographic landmarks (peaks, ridges & valley basins)
+ * displayed as crisp cartographic elevation pins when Topography mode is enabled.
+ */
+export function buildTopographyPeaksGeoJson(
+  grid: ElevationGridData | null,
+): GeoJSON.FeatureCollection {
+  const landmarks: readonly {
+    id: string;
+    name: string;
+    kind: 'peak' | 'valley';
+    coord: [number, number];
+  }[] = [
+    { id: 'topo-bukit-cinta', name: 'Bukit Cinta Crest', kind: 'peak', coord: [101.6558, 3.1288] },
+    { id: 'topo-rimba-ridge', name: 'Rimba Ilmu Ridge', kind: 'peak', coord: [101.6562, 3.1322] },
+    { id: 'topo-kk12-hill', name: 'KK12 Hillside', kind: 'peak', coord: [101.6604, 3.1248] },
+    { id: 'topo-api-crest', name: 'API Upper Terrace', kind: 'peak', coord: [101.6584, 3.1314] },
+    { id: 'topo-fsktm-rise', name: 'FSKTM / KK8 Slope', kind: 'peak', coord: [101.6502, 3.1292] },
+    { id: 'topo-tasik-basin', name: 'Tasik Varsiti Basin', kind: 'valley', coord: [101.6556, 3.1219] },
+    { id: 'topo-ummc-low', name: 'Pantai Valley Low', kind: 'valley', coord: [101.6542, 3.1128] },
+    { id: 'topo-damansara-crest', name: 'Damansara Heights Ridge', kind: 'peak', coord: [101.6612, 3.1482] },
+    { id: 'topo-bangsar-ridge', name: 'Bangsar Ridge', kind: 'peak', coord: [101.6728, 3.1328] },
+    { id: 'topo-bukit-pantai', name: 'Bukit Pantai Slope', kind: 'peak', coord: [101.6678, 3.1225] },
+    { id: 'topo-klang-valley', name: 'Klang River Valley', kind: 'valley', coord: [101.6752, 3.1165] },
+    { id: 'topo-kl-sentral-basin', name: 'KL Sentral Basin', kind: 'valley', coord: [101.6860, 3.1340] },
+  ];
+
+  return {
+    type: 'FeatureCollection',
+    features: landmarks.map((lm) => {
+      const sample = sampleTerrainSlopeAtCoord(lm.coord, grid);
+      const elevStr = sample ? `${Math.round(sample.elevationM)}m` : '';
+      const marker = lm.kind === 'peak' ? '▲' : '▼';
+      return {
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: lm.coord },
+        properties: {
+          id: lm.id,
+          name: lm.name,
+          kind: lm.kind,
+          elevationM: sample?.elevationM ?? 0,
+          label: elevStr ? `${marker} ${lm.name} · ${elevStr}` : `${marker} ${lm.name}`,
+        },
+      };
+    }),
+  };
+}
+
+/**
+ * Generates an actionable topographic relief + walkability slope-grade overlay:
+ * flat/accessible terrain (<4% subtle emerald), moderate hills (4–8% warm amber),
+ * and steep climbs (>8% coral-red) blended cleanly with directional hillshade.
  */
 export function buildTopographyHillshadeOverlay(
   grid: ElevationGridData,
@@ -180,8 +318,8 @@ export function buildTopographyHillshadeOverlay(
 ): RasterOverlayBundle | null {
   if (typeof document === 'undefined' || grid.cols < 2 || grid.rows < 2) return null;
 
-  const width = 340;
-  const height = 310;
+  const width = 420;
+  const height = 340;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -197,36 +335,43 @@ export function buildTopographyHillshadeOverlay(
     const v = (1 - py / (height - 1)) * (grid.rows - 1);
     for (let px = 0; px < width; px += 1) {
       const u = (px / (width - 1)) * (grid.cols - 1);
-      const shade = computeHillshadeScalar(grid, u, v, cellM);
+      const { shade, slopePct } = computeSlopeAndShade(grid, u, v, cellM);
       const idx = (py * width + px) * 4;
 
-      // Highlight ridges lightly and shade valleys/leeward slopes cleanly
-      const delta = shade - 0.66;
-      if (darkMode) {
-        if (delta >= 0) {
-          data[idx] = 216;
-          data[idx + 1] = 228;
-          data[idx + 2] = 246;
-          data[idx + 3] = Math.min(110, Math.round(delta * 260));
-        } else {
-          data[idx] = 6;
-          data[idx + 1] = 10;
-          data[idx + 2] = 18;
-          data[idx + 3] = Math.min(145, Math.round(-delta * 270));
-        }
+      // Blend walkability slope-grade color with subtle directional hillshade
+      const lum = 0.8 + shade * 0.34;
+      let r: number;
+      let g: number;
+      let b: number;
+      let alpha: number;
+
+      if (slopePct >= 8.0) {
+        // Steep climb (>8%): coral-red
+        const t = clamp01((slopePct - 8.0) / 8.0);
+        r = Math.round(lerp(234, 217, t) * lum);
+        g = Math.round(lerp(88, 48, t) * lum);
+        b = Math.round(lerp(62, 37, t) * lum);
+        alpha = darkMode ? Math.round(lerp(116, 152, t)) : Math.round(lerp(114, 150, t));
+      } else if (slopePct >= 4.0) {
+        // Moderate incline (4–8%): warm amber
+        const t = clamp01((slopePct - 4.0) / 4.0);
+        r = Math.round(lerp(244, 235, t) * lum);
+        g = Math.round(lerp(196, 134, t) * lum);
+        b = Math.round(lerp(72, 38, t) * lum);
+        alpha = darkMode ? Math.round(lerp(74, 114, t)) : Math.round(lerp(72, 112, t));
       } else {
-        if (delta >= 0) {
-          data[idx] = 255;
-          data[idx + 1] = 252;
-          data[idx + 2] = 242;
-          data[idx + 3] = Math.min(92, Math.round(delta * 220));
-        } else {
-          data[idx] = 56;
-          data[idx + 1] = 74;
-          data[idx + 2] = 62;
-          data[idx + 3] = Math.min(118, Math.round(-delta * 220));
-        }
+        // Gentle / flat (<4%): soft green-teal walkability tint + subtle hillshade
+        const t = clamp01(slopePct / 4.0);
+        r = Math.round(lerp(34, 116, t) * lum);
+        g = Math.round(lerp(168, 198, t) * lum);
+        b = Math.round(lerp(112, 112, t) * lum);
+        alpha = darkMode ? Math.round(lerp(42, 68, t)) : Math.round(lerp(40, 66, t));
       }
+
+      data[idx] = Math.min(255, r);
+      data[idx + 1] = Math.min(255, g);
+      data[idx + 2] = Math.min(255, b);
+      data[idx + 3] = alpha;
     }
   }
 

@@ -10,19 +10,33 @@ import {
   parseGoogleMapsInput,
   parseStructuredPlacesFile,
 } from './googleMapsBridge.ts';
-import { generateTopographicContours } from './terrainOverlays.ts';
 import {
+  buildTopographyPeaksGeoJson,
+  generateTopographicContours,
+  sampleTerrainSlopeAtCoord,
+} from './terrainOverlays.ts';
+import {
+  buildAirQualityStationsGeoJson,
   buildFallbackAirQualityReport,
   classifyUsAqi,
+  sampleAirQualityAtCoord,
 } from './airQualityUtils.ts';
+import {
+  buildDiurnalFallbackWeather,
+  sampleWeatherAtCoord,
+} from './weatherUtils.ts';
+import {
+  decodeGtfsRtVehicles,
+  getUmShuttleServiceStatus,
+} from './liveTransitTracker.ts';
 import {
   classifyCommunityPlaceMarker,
   getReportMarkerIconId,
   UM_OVERVIEW_LANDMARK_PINS,
 } from './mapMarkerClassifier.ts';
 import { CampusRouter } from '../routing/pathfinder.ts';
-import { REPORT_CATEGORIES } from '../types/community.ts';
-import type { ElevationGridData, GraphData, SearchItem } from '../types/map.ts';
+import { ATLAS_CORRIDOR_BOUNDS, REPORT_CATEGORIES } from '../types/community.ts';
+import type { ElevationGridData, GraphData, SearchItem, TransitData } from '../types/map.ts';
 
 function runTest(name: string, fn: () => void): void {
   fn();
@@ -144,15 +158,28 @@ runTest('generates 5m minor and 10m labeled major topographic contours from real
   assert.match(String(major[0].properties?.label), /^\d+m$/);
 });
 
-runTest('classifies US AQI categories and constructs valid 5-point UM fallback AQI report', () => {
+runTest('classifies US AQI categories and constructs valid 9-point UM-KL Sentral corridor fallback AQI report', () => {
   assert.equal(classifyUsAqi(32).category, 'good');
   assert.equal(classifyUsAqi(72).category, 'moderate');
   assert.equal(classifyUsAqi(128).category, 'sensitive');
   assert.equal(classifyUsAqi(175).category, 'unhealthy');
 
   const fallback = buildFallbackAirQualityReport();
-  assert.equal(fallback.gridSamples.length, 5);
-  assert.ok(fallback.gridSamples.every((s) => isWithinUmCampusBounds(s.lat, s.lng)));
+  assert.equal(fallback.gridSamples.length, 9);
+  assert.ok(
+    fallback.gridSamples.every(
+      (s) =>
+        s.lat >= ATLAS_CORRIDOR_BOUNDS.minLat &&
+        s.lat <= ATLAS_CORRIDOR_BOUNDS.maxLat &&
+        s.lng >= ATLAS_CORRIDOR_BOUNDS.minLng &&
+        s.lng <= ATLAS_CORRIDOR_BOUNDS.maxLng,
+    ),
+  );
+  const stationsGeo = buildAirQualityStationsGeoJson(fallback);
+  assert.equal(stationsGeo.features.length, 9);
+  const rimbaSample = sampleAirQualityAtCoord([101.6552, 3.1312], fallback);
+  const sentralSample = sampleAirQualityAtCoord([101.6862, 3.1342], fallback);
+  assert.ok(rimbaSample.usAqi < sentralSample.usAqi, 'Rimba Ilmu canopy should read cleaner than KL Sentral arterial');
 });
 
 runTest('computes scenic meandering route vs direct route on real UM graph and green context', () => {
@@ -264,4 +291,78 @@ runTest('classifies zoom-gated category markers, park icons, unverified rings, a
   }
 });
 
-console.log('All community, Google Maps bridge, terrain, AQI, marker tier, and scenic routing tests passed.');
+runTest('decodes minimal GTFS-RT Protobuf VehiclePosition feed and validates UM MYT shuttle rules', () => {
+  // Hand-crafted FeedMessage -> FeedEntity(id="e1", vehicle=VehiclePosition(trip.route_id="T789", pos(3.1209, 101.6538), vehicle.label="WXY1234"))
+  const encodeStrField = (fieldNum: number, str: string): number[] => {
+    const bytes = Array.from(new TextEncoder().encode(str));
+    return [(fieldNum << 3) | 2, bytes.length, ...bytes];
+  };
+  const encodeFloatField = (fieldNum: number, val: number): number[] => {
+    const buf = new ArrayBuffer(4);
+    new DataView(buf).setFloat32(0, val, true);
+    return [(fieldNum << 3) | 5, ...new Uint8Array(buf)];
+  };
+  const wrapMsg = (fieldNum: number, payload: number[]): number[] => [
+    (fieldNum << 3) | 2,
+    payload.length,
+    ...payload,
+  ];
+
+  const tripMsg = encodeStrField(5, 'T789');
+  const posMsg = [...encodeFloatField(1, 3.1209), ...encodeFloatField(2, 101.6538)];
+  const vehDescMsg = [...encodeStrField(1, 'v-789'), ...encodeStrField(2, 'WXY1234')];
+  const vehPosMsg = [...wrapMsg(1, tripMsg), ...wrapMsg(2, posMsg), ...wrapMsg(8, vehDescMsg)];
+  const entityMsg = [...encodeStrField(1, 'e1'), ...wrapMsg(4, vehPosMsg)];
+  const feedBytes = new Uint8Array(wrapMsg(2, entityMsg));
+
+  const decoded = decodeGtfsRtVehicles(feedBytes.buffer);
+  assert.equal(decoded.length, 1);
+  assert.equal(decoded[0].routeId, 'T789');
+  assert.equal(decoded[0].vehicleLabel, 'WXY1234');
+  assert.ok(Math.abs(decoded[0].lat - 3.1209) < 1e-4);
+  assert.ok(Math.abs(decoded[0].lng - 101.6538) < 1e-4);
+
+  // Wednesday 10:15 MYT (02:15 UTC) -> operating
+  const wedMorning = getUmShuttleServiceStatus(new Date('2026-05-06T02:15:00Z'));
+  assert.equal(wedMorning.operating, true);
+  assert.equal(wedMorning.reason, 'operating');
+
+  // Friday 13:15 MYT (05:15 UTC) -> Friday prayer break (12:30–14:30)
+  const friPrayer = getUmShuttleServiceStatus(new Date('2026-05-08T05:15:00Z'));
+  assert.equal(friPrayer.operating, false);
+  assert.equal(friPrayer.reason, 'friday-break');
+
+  // Saturday 11:00 MYT (03:00 UTC) -> weekend off
+  const satMidday = getUmShuttleServiceStatus(new Date('2026-05-09T03:00:00Z'));
+  assert.equal(satMidday.operating, false);
+  assert.equal(satMidday.reason, 'weekend');
+});
+
+runTest('samples terrain walkability slope grade, named topo peaks, weather canopy cooling, and 11-route transit dataset', () => {
+  const grid = JSON.parse(
+    fs.readFileSync(path.join(DATA_DIR, 'um_elevation.json'), 'utf-8'),
+  ) as ElevationGridData;
+  const peaks = buildTopographyPeaksGeoJson(grid);
+  assert.ok(peaks.features.length >= 7);
+
+  const sample = sampleTerrainSlopeAtCoord([101.6558, 3.1288], grid);
+  assert.ok(sample);
+  assert.ok(sample.elevationM > 30);
+  assert.ok(['flat', 'moderate', 'steep'].includes(sample.gradeTier));
+
+  const weather = buildDiurnalFallbackWeather(new Date('2026-05-06T06:00:00Z')); // 14:00 MYT
+  const rimbaWx = sampleWeatherAtCoord([101.6562, 3.1306], weather, grid);
+  const sentralWx = sampleWeatherAtCoord([101.6862, 3.1342], weather, grid);
+  assert.ok(rimbaWx.feelsLikeC < sentralWx.feelsLikeC, 'Rimba Ilmu canopy should feel cooler than KL Sentral');
+
+  const transit = JSON.parse(
+    fs.readFileSync(path.join(DATA_DIR, 'um_transit.json'), 'utf-8'),
+  ) as TransitData;
+  assert.equal(transit.routes.length, 11);
+  const ids = new Set(transit.routes.map((r) => r.id));
+  for (const expected of ['UM-A', 'UM-B', 'UM-AB', 'UM-BA', 'UM-C', 'UM-D', 'UM-E', 'T789', 'T815', 'LRT-KJ', 'MRT-KG']) {
+    assert.ok(ids.has(expected), `um_transit.json must contain ${expected}`);
+  }
+});
+
+console.log('All community, Google Maps bridge, terrain, weather, AQI, live transit, marker tier, and scenic routing tests passed.');

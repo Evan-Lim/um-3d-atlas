@@ -1,16 +1,35 @@
 import type {
   CampusWeatherReport,
+  ElevationGridData,
   HeatLevel,
   RainLevel,
+  WeatherCorridorSample,
   WeatherForecastSlot,
 } from '../types/map';
+import type { WeatherMapSubMode } from '../types/community';
+import type { RasterOverlayBundle } from './terrainOverlays';
+import { sampleElevation } from './elevationUtils';
 
-const UM_WEATHER_LAT = 3.1209;
-const UM_WEATHER_LON = 101.6538;
+const UM_WEATHER_CORRIDOR_POINTS: readonly {
+  name: string;
+  lat: number;
+  lng: number;
+  greenCoolingC: number;
+  rainBias: number;
+}[] = [
+  { name: 'UM Central', lat: 3.1209, lng: 101.6538, greenCoolingC: -0.7, rainBias: 0 },
+  { name: 'Rimba Ilmu North', lat: 3.1312, lng: 101.6545, greenCoolingC: -1.6, rainBias: 4 },
+  { name: 'UMMC / Federal Hwy', lat: 3.1112, lng: 101.6532, greenCoolingC: 0.9, rainBias: -2 },
+  { name: 'PJ Sec 17 / Phileo', lat: 3.1275, lng: 101.6405, greenCoolingC: 0.4, rainBias: 2 },
+  { name: 'Mid Valley / Bangsar', lat: 3.1215, lng: 101.6745, greenCoolingC: 1.0, rainBias: 0 },
+  { name: 'KL Sentral', lat: 3.1342, lng: 101.6862, greenCoolingC: 1.2, rainBias: -1 },
+];
 
 export const OPEN_METEO_UM_URL =
-  `https://api.open-meteo.com/v1/forecast?latitude=${UM_WEATHER_LAT}&longitude=${UM_WEATHER_LON}` +
-  '&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,weather_code,cloud_cover,wind_speed_10m' +
+  `https://api.open-meteo.com/v1/forecast` +
+  `?latitude=${UM_WEATHER_CORRIDOR_POINTS.map((p) => p.lat).join(',')}` +
+  `&longitude=${UM_WEATHER_CORRIDOR_POINTS.map((p) => p.lng).join(',')}` +
+  '&current=temperature_2m,relative_humidity_2m,apparent_temperature,dew_point_2m,is_day,precipitation,rain,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m' +
   '&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation_probability,precipitation,uv_index,weather_code' +
   '&forecast_days=2&timezone=Asia%2FKuala_Lumpur';
 
@@ -20,9 +39,12 @@ export interface KlClock {
   label: string;
 }
 
-/**
- * Returns the current local clock in Kuala Lumpur (Asia/Kuala_Lumpur, UTC+8).
- */
+export function compassDirectionLabel(deg: number): string {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const idx = Math.round((((deg % 360) + 360) % 360) / 45) % 8;
+  return dirs[idx];
+}
+
 export function getKualaLumpurClock(now: Date = new Date()): KlClock {
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -53,9 +75,6 @@ export function getKualaLumpurClock(now: Date = new Date()): KlClock {
   }
 }
 
-/**
- * Maps WMO weather interpretation code to a concise human-readable condition.
- */
 export function describeWmoCode(code: number, isDay: boolean): string {
   if (code === 0) return isDay ? 'Clear sky' : 'Clear night';
   if (code === 1) return isDay ? 'Mainly clear' : 'Mostly clear';
@@ -73,10 +92,6 @@ export function isRainWmoCode(code: number): boolean {
   return (code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95;
 }
 
-/**
- * Computes effective thermal stress (°C) combining apparent temperature with
- * Kuala Lumpur solar hour, UV load, cloud attenuation, and active rain cooling.
- */
 export function computeEffectiveHeatIndexC(input: {
   apparentTempC: number;
   uvIndex: number;
@@ -143,11 +158,6 @@ export function classifyHeatLevel(effectiveHeatC: number): {
   };
 }
 
-/**
- * Predicts near-term precipitation probability (%) and tier by blending
- * live rainfall, hourly Open-Meteo probabilities over the next 2 hours,
- * atmospheric humidity/clouds, and KL's afternoon convective shower window (14:00–19:00 MYT).
- */
 export function predictPrecipitation(input: {
   precipitationMm: number;
   weatherCode: number;
@@ -174,19 +184,14 @@ export function predictPrecipitation(input: {
     };
   }
 
-  // Atmospheric convective indicator tailored to Kuala Lumpur's equatorial regime
   const isAfternoonConvective = input.hour24 >= 14 && input.hour24 <= 19;
-  const humidityFactor = Math.max(0, (input.humidityPct - 62) / 38); // 0..1
+  const humidityFactor = Math.max(0, (input.humidityPct - 62) / 38);
   const cloudFactor = Math.max(0, input.cloudCoverPct / 100);
   const timeBias = isAfternoonConvective ? 24 : input.hour24 >= 12 && input.hour24 <= 21 ? 10 : 4;
-  const localAtmosphericSignal = Math.min(
-    90,
-    humidityFactor * 36 + cloudFactor * 28 + timeBias,
-  );
+  const localAtmosphericSignal = Math.min(90, humidityFactor * 36 + cloudFactor * 28 + timeBias);
 
-  const blended = validPops.length > 0
-    ? peakPop * 0.78 + localAtmosphericSignal * 0.22
-    : localAtmosphericSignal;
+  const blended =
+    validPops.length > 0 ? peakPop * 0.78 + localAtmosphericSignal * 0.22 : localAtmosphericSignal;
   const chancePct = Math.max(0, Math.min(98, Math.round(blended / 5) * 5));
 
   if (chancePct >= 65) {
@@ -256,12 +261,15 @@ export interface RawOpenMeteoPayload {
     temperature_2m?: number;
     relative_humidity_2m?: number;
     apparent_temperature?: number;
+    dew_point_2m?: number;
     is_day?: number;
     precipitation?: number;
     rain?: number;
     weather_code?: number;
     cloud_cover?: number;
     wind_speed_10m?: number;
+    wind_direction_10m?: number;
+    wind_gusts_10m?: number;
   };
   hourly?: {
     time?: string[];
@@ -275,32 +283,35 @@ export interface RawOpenMeteoPayload {
   };
 }
 
-/**
- * Parses a live Open-Meteo JSON response into a time-aware CampusWeatherReport.
- */
 export function parseOpenMeteoForecast(
-  raw: RawOpenMeteoPayload,
+  rawInput: RawOpenMeteoPayload | RawOpenMeteoPayload[],
   now: Date = new Date(),
 ): CampusWeatherReport | null {
+  const list = Array.isArray(rawInput) ? rawInput : [rawInput];
+  const raw = list[0];
   const cur = raw?.current;
   if (!cur || typeof cur.temperature_2m !== 'number') return null;
 
   const clock = getKualaLumpurClock(now);
   const tempC = Number(cur.temperature_2m.toFixed(1));
   const apparentC = Number((cur.apparent_temperature ?? cur.temperature_2m).toFixed(1));
+  const dewPointC = Number((cur.dew_point_2m ?? tempC - 4.2).toFixed(1));
   const humidityPct = Math.round(cur.relative_humidity_2m ?? 75);
   const cloudCoverPct = Math.round(cur.cloud_cover ?? 50);
   const windKmh = Math.round(cur.wind_speed_10m ?? 6);
+  const windGustsKmh = Math.round(cur.wind_gusts_10m ?? Math.max(windKmh + 4, 10));
+  const windDirectionDeg = Math.round(cur.wind_direction_10m ?? 215);
+  const windDirectionLabel = compassDirectionLabel(windDirectionDeg);
   const precipitationMm = Number(Math.max(cur.precipitation ?? 0, cur.rain ?? 0).toFixed(1));
   const weatherCode = Number(cur.weather_code ?? 2);
-  const isDay = cur.is_day !== undefined ? cur.is_day === 1 : clock.hour24 >= 7 && clock.hour24 < 19;
+  const isDay =
+    cur.is_day !== undefined ? cur.is_day === 1 : clock.hour24 >= 7 && clock.hour24 < 19;
 
-  // Locate current hour index in hourly arrays
   const hourly = raw.hourly;
   const times = hourly?.time ?? [];
   let currentHourIdx = 0;
   if (cur.time && times.length > 0) {
-    const curHourPrefix = cur.time.slice(0, 13); // "YYYY-MM-DDTHH"
+    const curHourPrefix = cur.time.slice(0, 13);
     const found = times.findIndex((t) => t.startsWith(curHourPrefix));
     if (found >= 0) currentHourIdx = found;
   }
@@ -329,9 +340,9 @@ export function parseOpenMeteoForecast(
     hour24: clock.hour24,
   });
 
-  // Next 4 hourly slots (current + next 3 hours)
+  // 8-hour scrollable outlook (Now + next 7 hours)
   const hourlyOutlook: WeatherForecastSlot[] = [];
-  for (let offset = 0; offset < 4; offset += 1) {
+  for (let offset = 0; offset < 8; offset += 1) {
     const idx = currentHourIdx + offset;
     if (idx >= times.length) break;
     const iso = times[idx];
@@ -374,6 +385,27 @@ export function parseOpenMeteoForecast(
     });
   }
 
+  const corridorSamples: WeatherCorridorSample[] = UM_WEATHER_CORRIDOR_POINTS.map((pt, i) => {
+    const ptCur = list[i]?.current ?? cur;
+    const ptTemp = Number((ptCur.temperature_2m ?? tempC).toFixed(1));
+    const ptFeels = Number(
+      ((ptCur.apparent_temperature ?? apparentC) + pt.greenCoolingC).toFixed(1),
+    );
+    const ptPrecip = Number(Math.max(ptCur.precipitation ?? 0, ptCur.rain ?? 0).toFixed(1));
+    const ptCloud = Math.round(ptCur.cloud_cover ?? cloudCoverPct);
+    return {
+      name: pt.name,
+      lat: pt.lat,
+      lng: pt.lng,
+      tempC: ptTemp,
+      feelsLikeC: ptFeels,
+      rainChancePct: Math.max(0, Math.min(100, rain.chancePct + pt.rainBias)),
+      precipitationMm: ptPrecip,
+      cloudCoverPct: ptCloud,
+      greenCoolingC: pt.greenCoolingC,
+    };
+  });
+
   return {
     source: 'live',
     fetchedAt: now.getTime(),
@@ -383,9 +415,13 @@ export function parseOpenMeteoForecast(
     conditionLabel: describeWmoCode(weatherCode, isDay),
     temperatureC: tempC,
     feelsLikeC: apparentC,
+    dewPointC,
     humidityPct,
     cloudCoverPct,
     windKmh,
+    windGustsKmh,
+    windDirectionDeg,
+    windDirectionLabel,
     uvIndex: uvNow,
     precipitationMm,
     heatLevel: heat.level,
@@ -397,28 +433,23 @@ export function parseOpenMeteoForecast(
     rainAdvice: rain.advice,
     routeAdvisory: buildRouteAdvisory(heat, rain, isDay, cloudCoverPct),
     hourlyOutlook,
+    corridorSamples,
   };
 }
 
-/**
- * Kuala Lumpur equatorial diurnal weather estimate used automatically
- * before live weather arrives or when running offline.
- */
 export function buildDiurnalFallbackWeather(now: Date = new Date()): CampusWeatherReport {
   const clock = getKualaLumpurClock(now);
   const h = clock.hour24;
   const isDay = h >= 7 && h < 19;
 
-  // Typical Kuala Lumpur diurnal temperature, humidity, UV, and convective shower curves
   const sampleHour = (hour: number) => {
     const hh = ((hour % 24) + 24) % 24;
-    // Peak temp around 14:00 (~33°C), cool dawn around 05:00 (~25°C)
     const temp = Number((28.8 + 4.0 * Math.sin(((hh - 8.5) / 24) * Math.PI * 2)).toFixed(1));
     const humidity = Math.round(78 - 14 * Math.sin(((hh - 8.5) / 24) * Math.PI * 2));
     const feelsLike = Number((temp + Math.max(1.2, (humidity - 55) * 0.11)).toFixed(1));
-    const uv = hh >= 8 && hh <= 18 ? Number((Math.sin(((hh - 7) / 12) * Math.PI) * 10).toFixed(1)) : 0;
+    const uv =
+      hh >= 8 && hh <= 18 ? Number((Math.sin(((hh - 7) / 12) * Math.PI) * 10).toFixed(1)) : 0;
     const clouds = hh >= 14 && hh <= 19 ? 72 : hh >= 11 && hh < 14 ? 48 : 38;
-    // Classic KL late-afternoon convective rain peak (14:00–18:00)
     const rainPop =
       hh >= 14 && hh <= 18 ? 55 : hh === 13 || hh === 19 ? 35 : hh >= 20 || hh <= 5 ? 20 : 15;
     return { hh, temp, humidity, feelsLike, uv, clouds, rainPop };
@@ -442,7 +473,7 @@ export function buildDiurnalFallbackWeather(now: Date = new Date()): CampusWeath
     hour24: h,
   });
 
-  const hourlyOutlook: WeatherForecastSlot[] = [0, 1, 2, 3].map((offset) => {
+  const hourlyOutlook: WeatherForecastSlot[] = [0, 1, 2, 3, 4, 5, 6, 7].map((offset) => {
     const s = sampleHour(h + offset);
     const sEff = computeEffectiveHeatIndexC({
       apparentTempC: s.feelsLike,
@@ -474,18 +505,39 @@ export function buildDiurnalFallbackWeather(now: Date = new Date()): CampusWeath
     };
   });
 
+  const corridorSamples: WeatherCorridorSample[] = UM_WEATHER_CORRIDOR_POINTS.map((pt) => ({
+    name: pt.name,
+    lat: pt.lat,
+    lng: pt.lng,
+    tempC: Number((cur.temp + pt.greenCoolingC * 0.5).toFixed(1)),
+    feelsLikeC: Number((cur.feelsLike + pt.greenCoolingC).toFixed(1)),
+    rainChancePct: Math.max(0, Math.min(100, rain.chancePct + pt.rainBias)),
+    precipitationMm: 0,
+    cloudCoverPct: cur.clouds,
+    greenCoolingC: pt.greenCoolingC,
+  }));
+
   return {
     source: 'estimate',
     fetchedAt: now.getTime(),
     localTimeLabel: clock.label,
     localHour24: h,
     isDay,
-    conditionLabel: h >= 14 && h <= 18 ? 'Afternoon clouds (KL est.)' : isDay ? 'Partly cloudy (KL est.)' : 'Humid evening (KL est.)',
+    conditionLabel:
+      h >= 14 && h <= 18
+        ? 'Afternoon clouds (KL est.)'
+        : isDay
+          ? 'Partly cloudy (KL est.)'
+          : 'Humid evening (KL est.)',
     temperatureC: cur.temp,
     feelsLikeC: cur.feelsLike,
+    dewPointC: Number((cur.temp - 4.4).toFixed(1)),
     humidityPct: cur.humidity,
     cloudCoverPct: cur.clouds,
     windKmh: 7,
+    windGustsKmh: 13,
+    windDirectionDeg: 225,
+    windDirectionLabel: 'SW',
     uvIndex: cur.uv,
     precipitationMm: 0,
     heatLevel: heat.level,
@@ -497,17 +549,15 @@ export function buildDiurnalFallbackWeather(now: Date = new Date()): CampusWeath
     rainAdvice: rain.advice,
     routeAdvisory: buildRouteAdvisory(heat, rain, isDay, cur.clouds),
     hourlyOutlook,
+    corridorSamples,
   };
 }
 
-/**
- * Fetches live Universiti Malaya weather from Open-Meteo with resilient KL diurnal fallback.
- */
 export async function fetchCampusWeather(signal?: AbortSignal): Promise<CampusWeatherReport> {
   try {
     const res = await fetch(OPEN_METEO_UM_URL, { signal });
     if (!res.ok) throw new Error(`Weather HTTP ${res.status}`);
-    const json = (await res.json()) as RawOpenMeteoPayload;
+    const json = (await res.json()) as RawOpenMeteoPayload | RawOpenMeteoPayload[];
     const parsed = parseOpenMeteoForecast(json, new Date());
     if (parsed) return parsed;
   } catch (err) {
@@ -516,4 +566,220 @@ export async function fetchCampusWeather(signal?: AbortSignal): Promise<CampusWe
     }
   }
   return buildDiurnalFallbackWeather(new Date());
+}
+
+function heatToRgb(feelsC: number): [number, number, number] {
+  const stops: readonly [number, number, number, number][] = [
+    [25, 14, 165, 233],  // Cool breeze sky blue
+    [29, 34, 197, 94],   // Shaded comfortable green
+    [32, 234, 179, 8],   // Warm tropical yellow
+    [35, 249, 115, 22],  // Hot orange
+    [38.5, 220, 38, 38], // Very hot / extreme red
+  ];
+  const clamped = Math.max(25, Math.min(38.5, feelsC));
+  for (let i = 1; i < stops.length; i += 1) {
+    if (clamped <= stops[i][0]) {
+      const a = stops[i - 1];
+      const b = stops[i];
+      const t = (clamped - a[0]) / Math.max(0.1, b[0] - a[0]);
+      return [
+        Math.round(a[1] + (b[1] - a[1]) * t),
+        Math.round(a[2] + (b[2] - a[2]) * t),
+        Math.round(a[3] + (b[3] - a[3]) * t),
+      ];
+    }
+  }
+  return [220, 38, 38];
+}
+
+function rainToRgb(intensity: number): [number, number, number, number] {
+  // intensity in 0..1 combining rain chance %, precipitation mm, and cloud moisture
+  const c = Math.max(0, Math.min(1, intensity));
+  if (c < 0.22) return [125, 211, 252, Math.round(28 + c * 90)]; // light sky haze
+  if (c < 0.48) return [56, 189, 248, Math.round(52 + (c - 0.22) * 140)]; // passing clouds / mist
+  if (c < 0.72) return [26, 115, 232, Math.round(88 + (c - 0.48) * 140)]; // rain shower band
+  return [79, 70, 229, Math.round(122 + (c - 0.72) * 120)]; // heavy convective cell
+}
+
+/**
+ * Samples local microclimate Weather (feels-like heat, shade relief, and rain probability)
+ * at any coordinate across the UM → KL Sentral corridor.
+ */
+export function sampleWeatherAtCoord(
+  coord: [number, number],
+  weather: CampusWeatherReport,
+  elevationGrid: ElevationGridData | null,
+): {
+  feelsLikeC: number;
+  rainChancePct: number;
+  shadeNote: string;
+  heatLabel: string;
+  heatColor: string;
+} {
+  const [lng, lat] = coord;
+  const samples = weather.corridorSamples ?? [];
+  let feels = weather.feelsLikeC;
+  let rainPct = weather.rainChancePct;
+
+  if (samples.length > 0) {
+    let wSum = 0;
+    let fSum = 0;
+    let rSum = 0;
+    for (const s of samples) {
+      const d2 = (lat - s.lat) ** 2 + (lng - s.lng) ** 2 + 2.8e-5;
+      const w = 1 / d2;
+      wSum += w;
+      fSum += s.feelsLikeC * w;
+      rSum += s.rainChancePct * w;
+    }
+    feels = fSum / wSum;
+    rainPct = rSum / wSum;
+  }
+
+  // Elevation lapse + green-canopy microclimate around Rimba Ilmu & Tasik Varsiti
+  const elev = elevationGrid ? sampleElevation(coord, elevationGrid) : null;
+  if (elev !== null) {
+    feels -= Math.max(0, (elev - 38) * 0.015);
+  }
+  const distRimba = Math.hypot((lat - 3.1306) * 111, (lng - 101.6562) * 111);
+  const distLake = Math.hypot((lat - 3.1219) * 111, (lng - 101.6556) * 111);
+  if (distRimba < 0.55) feels -= (1 - distRimba / 0.55) * 1.4;
+  if (distLake < 0.25) feels -= (1 - distLake / 0.25) * 0.9;
+
+  const roundedFeels = Number(feels.toFixed(1));
+  const cls = classifyHeatLevel(roundedFeels);
+  const heatColor =
+    cls.level === 'extreme' || cls.level === 'very-hot'
+      ? '#d93025'
+      : cls.level === 'hot'
+        ? '#e37400'
+        : cls.level === 'warm'
+          ? '#ca8a04'
+          : '#1e8e3e';
+
+  const shadeNote =
+    distRimba < 0.55
+      ? 'Dense rainforest canopy cools this area by ~1.5°C'
+      : distLake < 0.3
+        ? 'Tasik Varsiti lakeside breeze eases heat stress'
+        : roundedFeels >= 34
+          ? 'Exposed urban corridor — prefer covered walkways'
+          : 'Moderate campus exposure with partial tree shade';
+
+  return {
+    feelsLikeC: roundedFeels,
+    rainChancePct: Math.max(0, Math.min(100, Math.round(rainPct))),
+    shadeNote,
+    heatLabel: cls.label,
+    heatColor,
+  };
+}
+
+/**
+ * Generates a high-resolution Weather Map raster overlay across the expanded corridor
+ * supporting both Rain & Clouds and Heat & Shade microclimate views.
+ */
+export function buildWeatherOverlay(
+  weather: CampusWeatherReport,
+  elevationGrid: ElevationGridData | null,
+  subMode: WeatherMapSubMode,
+  bounds: { minLon: number; maxLon: number; minLat: number; maxLat: number },
+  darkMode: boolean,
+): RasterOverlayBundle | null {
+  if (typeof document === 'undefined') return null;
+
+  const width = 260;
+  const height = 220;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+  const samples = weather.corridorSamples ?? [];
+  const windRad = (((weather.windDirectionDeg ?? 220) + 90) * Math.PI) / 180;
+  const wx = Math.cos(windRad);
+  const wy = Math.sin(windRad);
+
+  for (let py = 0; py < height; py += 1) {
+    const lat = bounds.maxLat - (py / (height - 1)) * (bounds.maxLat - bounds.minLat);
+    for (let px = 0; px < width; px += 1) {
+      const lng = bounds.minLon + (px / (width - 1)) * (bounds.maxLon - bounds.minLon);
+
+      let wSum = 0;
+      let feelsSum = 0;
+      let rainSum = 0;
+      let precipSum = 0;
+      let cloudSum = 0;
+
+      if (samples.length > 0) {
+        for (let i = 0; i < samples.length; i += 1) {
+          const s = samples[i];
+          const d2 = (lat - s.lat) ** 2 + (lng - s.lng) ** 2 + 2.8e-5;
+          const w = 1 / d2;
+          wSum += w;
+          feelsSum += s.feelsLikeC * w;
+          rainSum += s.rainChancePct * w;
+          precipSum += s.precipitationMm * w;
+          cloudSum += s.cloudCoverPct * w;
+        }
+      }
+
+      const baseFeels = wSum > 0 ? feelsSum / wSum : weather.feelsLikeC;
+      const baseRainPct = wSum > 0 ? rainSum / wSum : weather.rainChancePct;
+      const basePrecip = wSum > 0 ? precipSum / wSum : weather.precipitationMm;
+      const baseCloud = wSum > 0 ? cloudSum / wSum : weather.cloudCoverPct;
+
+      const idx = (py * width + px) * 4;
+
+      if (subMode === 'heat-shade') {
+        let localFeels = baseFeels;
+        if (elevationGrid) {
+          const elev = sampleElevation([lng, lat], elevationGrid);
+          if (elev !== null) localFeels -= Math.max(0, (elev - 38) * 0.018);
+        }
+        // Rimba Ilmu & Tasik Varsiti cool canopy islands
+        const dRimba = Math.hypot((lat - 3.1306) * 111, (lng - 101.6562) * 111);
+        const dLake = Math.hypot((lat - 3.1219) * 111, (lng - 101.6556) * 111);
+        if (dRimba < 0.65) localFeels -= (1 - dRimba / 0.65) * 1.9;
+        if (dLake < 0.32) localFeels -= (1 - dLake / 0.32) * 1.1;
+
+        const [r, g, b] = heatToRgb(localFeels);
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = darkMode ? 102 : 108;
+      } else {
+        // Rain & Clouds mode: organic convective bands aligned with live KL wind direction
+        const proj = (lng - 101.654) * 130 * wx + (lat - 3.122) * 130 * wy;
+        const cross = -(lng - 101.654) * 110 * wy + (lat - 3.122) * 110 * wx;
+        const wave =
+          0.5 +
+          0.28 * Math.sin(proj * 1.45 + Math.cos(cross * 1.1)) +
+          0.22 * Math.cos(cross * 1.8 - proj * 0.65);
+
+        const precipBoost = Math.min(0.42, basePrecip * 0.25);
+        const baseSignal = (baseRainPct / 100) * 0.62 + (baseCloud / 100) * 0.24 + precipBoost;
+        const intensity = Math.max(0.05, Math.min(1, baseSignal * (0.72 + wave * 0.45)));
+        const [r, g, b, a] = rainToRgb(intensity);
+        data[idx] = r;
+        data[idx + 1] = g;
+        data[idx + 2] = b;
+        data[idx + 3] = darkMode ? Math.min(148, a + 10) : a;
+      }
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return {
+    url: canvas.toDataURL('image/png'),
+    coordinates: [
+      [bounds.minLon, bounds.maxLat],
+      [bounds.maxLon, bounds.maxLat],
+      [bounds.maxLon, bounds.minLat],
+      [bounds.minLon, bounds.minLat],
+    ],
+  };
 }

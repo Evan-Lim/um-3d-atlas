@@ -6,6 +6,7 @@ interface MapToolsDockProps {
   mapType: EnvironmentalOverlayMode;
   layersOpen: boolean;
   drawOpen: boolean;
+  guideOpen?: boolean;
   is3D: boolean;
   darkMode: boolean;
   locating: boolean;
@@ -16,6 +17,7 @@ interface MapToolsDockProps {
   onChangeMapType: (mode: EnvironmentalOverlayMode) => void;
   onToggleLayers: () => void;
   onToggleDraw: () => void;
+  onOpenGuide: () => void;
   onLocate: () => void;
   onToggle3D: () => void;
   onToggleDarkMode: () => void;
@@ -46,6 +48,20 @@ const MAP_TYPE_ITEMS: {
     swatchClass: 'map-type-tile__swatch--satellite',
   },
   {
+    id: 'weather',
+    label: 'Weather',
+    hint: 'Live rain, clouds & heat map',
+    icon: 'cloudRain',
+    swatchClass: 'map-type-tile__swatch--weather',
+  },
+  {
+    id: 'topography',
+    label: 'Topography',
+    hint: 'Slope grades, peaks & contours',
+    icon: 'layers',
+    swatchClass: 'map-type-tile__swatch--topo',
+  },
+  {
     id: 'elevation',
     label: 'Elevation',
     hint: 'Campus DEM height relief',
@@ -53,16 +69,9 @@ const MAP_TYPE_ITEMS: {
     swatchClass: 'map-type-tile__swatch--elevation',
   },
   {
-    id: 'topography',
-    label: 'Topography',
-    hint: 'Hillshade & 5m/10m contours',
-    icon: 'layers',
-    swatchClass: 'map-type-tile__swatch--topo',
-  },
-  {
     id: 'air-quality',
     label: 'Air Quality',
-    hint: 'Live US AQI & PM2.5 map',
+    hint: 'Live US AQI & PM2.5 corridor map',
     icon: 'wind',
     swatchClass: 'map-type-tile__swatch--aqi',
   },
@@ -72,6 +81,7 @@ export function MapToolsDock({
   mapType,
   layersOpen,
   drawOpen,
+  guideOpen = false,
   is3D,
   darkMode,
   locating,
@@ -82,6 +92,7 @@ export function MapToolsDock({
   onChangeMapType,
   onToggleLayers,
   onToggleDraw,
+  onOpenGuide,
   onLocate,
   onToggle3D,
   onToggleDarkMode,
@@ -279,6 +290,22 @@ export function MapToolsDock({
             <polygon points="12,3 15.6,12 12,10.2 8.4,12" fill="#d93025" />
             <polygon points="12,21 8.4,12 12,13.8 15.6,12" fill="currentColor" opacity="0.52" />
           </svg>
+        </button>
+
+        <span className="map-tools-bar__sep" aria-hidden="true" />
+
+        <button
+          type="button"
+          className={`map-tool-btn map-tool-btn--blue${guideOpen ? ' is-active' : ''}`}
+          onClick={() => {
+            setMapTypeOpen(false);
+            onOpenGuide();
+          }}
+          aria-expanded={guideOpen}
+          aria-label="Open interactive website guide"
+          title="Interactive feature guide"
+        >
+          <Icon name="help" size={16} />
         </button>
       </div>
     </div>

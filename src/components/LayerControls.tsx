@@ -30,6 +30,7 @@ const LAYER_ROWS: { key: keyof MapLayerVisibility; label: string; color: string 
   { key: 'communityPlaces', label: 'UM community places', color: '#c2410c' },
   { key: 'campusReports', label: 'Live campus reports', color: '#d97706' },
   { key: 'busRoutes', label: 'Shuttle & RapidKL lines', color: '#d9532f' },
+  { key: 'traffic', label: 'Live KL traffic flow', color: '#ea580c' },
   { key: 'pois', label: 'Bus stops, rail & gates', color: '#137333' },
   { key: 'joggingRoutes', label: 'Jogging routes & loops', color: '#2e7d5b' },
   { key: 'pathways', label: 'Footpaths & shortcuts', color: '#607d8b' },

@@ -4,6 +4,7 @@ import { getAtlasIdentity } from './atlasProvenance';
 export interface WebglWatermarkHandle {
   readonly layer: CustomLayerInterface;
   setDarkMode: (dark: boolean) => void;
+  setSurfaceMode: (dark: boolean, isSatellite: boolean) => void;
 }
 
 const VERT_SRC = `
@@ -46,6 +47,7 @@ function paintWatermarkCanvas(
   cssHeight: number,
   dpr: number,
   darkMode: boolean,
+  isSatellite: boolean,
 ): void {
   const id = getAtlasIdentity();
   const pxW = Math.max(1, Math.round(cssWidth * dpr));
@@ -63,15 +65,19 @@ function paintWatermarkCanvas(
   ctx.clearRect(0, 0, cssWidth, cssHeight);
 
   // 1. Ultra-subtle staggered cartographic micro-grid baked directly into the WebGL framebuffer.
-  // Virtually invisible during normal viewing, undeniable under screenshot inspection or cropping.
-  const tileX = 320;
-  const tileY = 230;
+  // Deliberately whisper-faint on Dark and Satellite modes so imagery stays crisp and clean.
+  const tileX = 360;
+  const tileY = 260;
   const gridLabel = `${id.brand} · ${id.creator}`;
   ctx.save();
-  ctx.font = '500 10.5px "Inter", "Roboto", system-ui, -apple-system, sans-serif';
+  ctx.font = '500 10px "Inter", "Roboto", system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = darkMode ? 'rgba(218, 226, 240, 0.045)' : 'rgba(28, 36, 52, 0.042)';
+  ctx.fillStyle = isSatellite
+    ? 'rgba(235, 242, 255, 0.008)'
+    : darkMode
+      ? 'rgba(218, 226, 240, 0.009)'
+      : 'rgba(28, 36, 52, 0.024)';
 
   for (let row = -1; row * tileY < cssHeight + tileY; row += 1) {
     const offsetX = row % 2 === 0 ? 0 : tileX * 0.5;
@@ -80,7 +86,7 @@ function paintWatermarkCanvas(
       const cy = row * tileY + 80;
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.rotate(-0.21); // gentle -12 deg cartographic angle
+      ctx.rotate(-0.21);
       ctx.fillText(gridLabel, 0, 0);
       ctx.restore();
     }
@@ -88,7 +94,6 @@ function paintWatermarkCanvas(
   ctx.restore();
 
   // 2. Crisp cartographic micro-signature baked into the map pixels (unboxed, whisper-clean).
-  // Positioned clear of mobile bottom navigation and desktop right-hand FAB rail.
   const isMobile = cssWidth < 768;
   const stampText = `${id.brand}  ·  ${id.creator}`;
   const subText = id.host;
@@ -102,17 +107,17 @@ function paintWatermarkCanvas(
   ctx.textAlign = 'right';
   const anchorX = isMobile ? cssWidth - padX : cssWidth - 76;
 
-  // Soft legibility halo matching map theme
+  const useDarkStroke = darkMode || isSatellite;
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3;
-  ctx.strokeStyle = darkMode ? 'rgba(15, 19, 25, 0.62)' : 'rgba(248, 250, 253, 0.78)';
-  ctx.fillStyle = darkMode ? 'rgba(212, 222, 238, 0.44)' : 'rgba(34, 44, 62, 0.40)';
+  ctx.strokeStyle = useDarkStroke ? 'rgba(15, 19, 25, 0.55)' : 'rgba(248, 250, 253, 0.78)';
+  ctx.fillStyle = useDarkStroke ? 'rgba(218, 228, 244, 0.34)' : 'rgba(34, 44, 62, 0.38)';
 
   ctx.strokeText(stampText, anchorX, baseY);
   ctx.fillText(stampText, anchorX, baseY);
 
   ctx.font = '500 9px "Inter", "Roboto", system-ui, -apple-system, sans-serif';
-  ctx.fillStyle = darkMode ? 'rgba(184, 196, 214, 0.34)' : 'rgba(54, 66, 86, 0.32)';
+  ctx.fillStyle = useDarkStroke ? 'rgba(184, 196, 214, 0.26)' : 'rgba(54, 66, 86, 0.30)';
   ctx.strokeText(subText, anchorX, baseY - 13);
   ctx.fillText(subText, anchorX, baseY - 13);
   ctx.restore();
@@ -122,6 +127,7 @@ function paintWatermarkCanvas(
 
 export function createWebglWatermarkLayer(initialDarkMode: boolean): WebglWatermarkHandle {
   let darkMode = initialDarkMode;
+  let isSatellite = false;
   let mapRef: MapLibreMap | null = null;
   let glRef: WebGLRenderingContext | null = null;
   let program: WebGLProgram | null = null;
@@ -135,6 +141,7 @@ export function createWebglWatermarkLayer(initialDarkMode: boolean): WebglWaterm
   let lastCssH = 0;
   let lastDpr = 0;
   let lastDark = !initialDarkMode;
+  let lastSat = true;
   let textureDirty = true;
 
   const syncTexture = (gl: WebGLRenderingContext) => {
@@ -149,16 +156,18 @@ export function createWebglWatermarkLayer(initialDarkMode: boolean): WebglWaterm
       cssW === lastCssW &&
       cssH === lastCssH &&
       dpr === lastDpr &&
-      darkMode === lastDark
+      darkMode === lastDark &&
+      isSatellite === lastSat
     ) {
       return;
     }
 
-    paintWatermarkCanvas(overlayCanvas, cssW, cssH, dpr, darkMode);
+    paintWatermarkCanvas(overlayCanvas, cssW, cssH, dpr, darkMode, isSatellite);
     lastCssW = cssW;
     lastCssH = cssH;
     lastDpr = dpr;
     lastDark = darkMode;
+    lastSat = isSatellite;
     textureDirty = false;
 
     const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
@@ -284,6 +293,16 @@ export function createWebglWatermarkLayer(initialDarkMode: boolean): WebglWaterm
     setDarkMode(dark: boolean) {
       if (darkMode === dark) return;
       darkMode = dark;
+      textureDirty = true;
+      if (glRef) {
+        syncTexture(glRef);
+      }
+      mapRef?.triggerRepaint();
+    },
+    setSurfaceMode(dark: boolean, satellite: boolean) {
+      if (darkMode === dark && isSatellite === satellite) return;
+      darkMode = dark;
+      isSatellite = satellite;
       textureDirty = true;
       if (glRef) {
         syncTexture(glRef);

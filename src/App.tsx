@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { Icon } from './components/Icon';
+import { AtlasGuideModal } from './components/AtlasGuideModal';
 import { CampusConditionsBar } from './components/CampusConditionsBar';
 import { CommunityHubSheet, type CommunityReportPrefill } from './components/CommunityHubSheet';
 import { CustomRoutePanel } from './components/CustomRoutePanel';
@@ -43,17 +44,29 @@ import {
 import {
   buildDiurnalFallbackWeather,
   fetchCampusWeather,
+  sampleWeatherAtCoord,
 } from './utils/weatherUtils';
 import {
   buildFallbackAirQualityReport,
   fetchCampusAirQuality,
+  sampleAirQualityAtCoord,
 } from './utils/airQualityUtils';
+import { sampleTerrainSlopeAtCoord } from './utils/terrainOverlays';
+import {
+  buildScheduleSyncedVehicles,
+  fetchLivePrasaranaVehicles,
+} from './utils/liveTransitTracker';
+import {
+  buildTrafficOverlayGeoJson,
+  fetchLiveCorridorTrafficSummary,
+} from './utils/trafficUtils';
 import {
   COMMUNITY_PLACE_CATEGORY_META,
   type CampusAirQualityReport,
   type CampusReport,
   type CommunityPlace,
   type EnvironmentalOverlayMode,
+  type WeatherMapSubMode,
 } from './types/community';
 import { UM_OVERVIEW_LANDMARK_PINS } from './utils/mapMarkerClassifier';
 import {
@@ -100,7 +113,9 @@ import type {
   ElevationGridData,
   FacultyProps,
   GraphData,
+  LiveTransitVehicle,
   MapLayerVisibility,
+  MapProbeReading,
   PickTarget,
   RoomProps,
   RouteMode,
@@ -109,6 +124,7 @@ import type {
   RouteWaypoint,
   SearchItem,
   TransitData,
+  TransitRoute,
   UserLocation,
   ZoneTransitionEvent,
 } from './types/map';
@@ -205,6 +221,7 @@ export function App() {
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [graphStats, setGraphStats] = useState({ nodes: 0, edges: 0 });
+  const [routerReady, setRouterReady] = useState(false);
   const [mapCenterCoord, setMapCenterCoord] = useState<[number, number]>(UM_CENTER);
   const [campusWeather, setCampusWeather] = useState<CampusWeatherReport>(() =>
     buildDiurnalFallbackWeather(),
@@ -345,6 +362,7 @@ export function App() {
     pathways: true,
     joggingRoutes: true,
     busRoutes: true,
+    traffic: true,
     buildings3d: true,
     pois: true,
     labels: true,
@@ -352,8 +370,15 @@ export function App() {
     campusReports: true,
   });
 
-  // Environmental map overlay mode (Standard | Elevation | Topography | Air Quality)
+  // Environmental map overlay mode (Standard | Satellite | Weather | Elevation | Topography | Air Quality)
   const [envOverlay, setEnvOverlay] = useState<EnvironmentalOverlayMode>('none');
+  const [weatherSubMode, setWeatherSubMode] = useState<WeatherMapSubMode>('rain-clouds');
+  const [mapProbe, setMapProbe] = useState<MapProbeReading | null>(null);
+
+  // Live Transit Vehicle Tracking (Prasarana GTFS-RT GPS + MYT schedule-synced rail & UM shuttles)
+  const [liveTrackingEnabled, setLiveTrackingEnabled] = useState<boolean>(true);
+  const [liveGpsVehicles, setLiveGpsVehicles] = useState<LiveTransitVehicle[]>([]);
+  const [liveClockMs, setLiveClockMs] = useState<number>(() => Date.now());
 
   // Community Hub pin-pick & prefill state
   const [communityPickMode, setCommunityPickMode] = useState(false);
@@ -373,6 +398,8 @@ export function App() {
   const [routeMode, setRouteMode] = useState<RouteMode>('walk');
   const [stepFree, setStepFree] = useState(false);
   const [scenicRoute, setScenicRoute] = useState(false);
+  const [selectedRouteIndex, setSelectedRouteIndex] = useState(0);
+  const [trafficClockMs, setTrafficClockMs] = useState<number>(() => Date.now());
   const [originItem, setOriginItem] = useState<SearchItem | null>(null);
   const [routeStops, setRouteStops] = useState<RouteStopSlot[]>([]);
   const [destItem, setDestItem] = useState<SearchItem | null>(null);
@@ -397,8 +424,9 @@ export function App() {
   const [overviewProgressM, setOverviewProgressM] = useState(0);
   const [overviewFollow, setOverviewFollow] = useState(true);
 
-  // Share & PNG Export modal state + WebGL canvas handle
+  // Share & PNG Export modal state + Interactive Atlas Guide + WebGL canvas handle
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Derived mutually exclusive open flags
@@ -507,58 +535,66 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [rerouteState]);
 
-  // Fetch static UM dataset on mount
+  // Fetch static UM dataset on mount using two-stage parallel hydration:
+  // Stage 1 loads core 3D map geometry & transit immediately so the map becomes interactive right away;
+  // Stage 2 downloads indoor rooms + routing graph concurrently and hydrates CampusRouter seamlessly.
   useEffect(() => {
     let cancelled = false;
     async function loadAll() {
       try {
         const v = encodeURIComponent(typeof __ATLAS_BUILD_ID__ === 'string' ? __ATLAS_BUILD_ID__ : 'dev');
+
+        // Kick off ALL HTTP fetches concurrently at t=0
+        const boundaryReq = fetch(`./data/um_boundary.geojson?v=${v}`);
+        const facReq = fetch(`./data/um_faculties.geojson?v=${v}`);
+        const bldReq = fetch(`./data/um_buildings.geojson?v=${v}`);
+        const ctxReq = fetch(`./data/um_context.geojson?v=${v}`);
+        const transitReq = fetch(`./data/um_transit.json?v=${v}`);
+        const idxReq = fetch(`./data/um_search_index.json?v=${v}`);
+        const jogReq = fetch(`./data/um_jogging.geojson?v=${v}`).catch(() => null);
+        const elevReq = fetch(`./data/um_elevation.json?v=${v}`).catch(() => null);
+        const catalogReq = fetch(`./data/um_places_catalog.json?v=${v}`).catch(() => null);
+        const roomReq = fetch(`./data/um_rooms.geojson?v=${v}`);
+        const graphReq = fetch(`./data/um_graph.json?v=${v}`);
+
         const [
           boundaryRes,
           facRes,
           bldRes,
-          roomRes,
           ctxRes,
-          graphRes,
           transitRes,
           idxRes,
           jogRes,
           elevRes,
           catalogRes,
         ] = await Promise.all([
-          fetch(`./data/um_boundary.geojson?v=${v}`),
-          fetch(`./data/um_faculties.geojson?v=${v}`),
-          fetch(`./data/um_buildings.geojson?v=${v}`),
-          fetch(`./data/um_rooms.geojson?v=${v}`),
-          fetch(`./data/um_context.geojson?v=${v}`),
-          fetch(`./data/um_graph.json?v=${v}`),
-          fetch(`./data/um_transit.json?v=${v}`),
-          fetch(`./data/um_search_index.json?v=${v}`),
-          fetch(`./data/um_jogging.geojson?v=${v}`).catch(() => null),
-          fetch(`./data/um_elevation.json?v=${v}`).catch(() => null),
-          fetch(`./data/um_places_catalog.json?v=${v}`).catch(() => null),
+          boundaryReq,
+          facReq,
+          bldReq,
+          ctxReq,
+          transitReq,
+          idxReq,
+          jogReq,
+          elevReq,
+          catalogReq,
         ]);
 
         if (
           !boundaryRes.ok ||
           !facRes.ok ||
           !bldRes.ok ||
-          !roomRes.ok ||
           !ctxRes.ok ||
-          !graphRes.ok ||
           !transitRes.ok ||
           !idxRes.ok
         ) {
           throw new Error('Failed to load UM campus dataset files');
         }
 
-        const [bJson, fJson, buJson, rJson, cJson, gJson, tJson, sJson, jJson, eJson, catJson] = (await Promise.all([
+        const [bJson, fJson, buJson, cJson, tJson, sJson, jJson, eJson, catJson] = (await Promise.all([
           boundaryRes.json(),
           facRes.json(),
           bldRes.json(),
-          roomRes.json(),
           ctxRes.json(),
-          graphRes.json(),
           transitRes.json(),
           idxRes.json(),
           jogRes && jogRes.ok ? jogRes.json() : Promise.resolve(EMPTY_FC),
@@ -568,9 +604,7 @@ export function App() {
           GeoJSON.FeatureCollection,
           GeoJSON.FeatureCollection,
           GeoJSON.FeatureCollection,
-          GeoJSON.FeatureCollection,
           Partial<UmContextBundle> & { features?: GeoJSON.Feature[] },
-          GraphData,
           TransitData,
           SearchItem[],
           GeoJSON.FeatureCollection,
@@ -619,19 +653,12 @@ export function App() {
         setBoundary(bJson);
         setFacultiesGeo(fJson);
         setBuildingsGeo(buJson);
-        setRoomsGeo(rJson);
         setContext(ctxBundle);
         setJoggingGeo(jJson);
         setTransitData(tJson);
         setElevationGrid(eJson);
         setBaseSearchItems(sJson);
         setCatalogPlaces(Array.isArray(catJson) ? catJson : []);
-        setGraphStats({ nodes: gJson.nodes.length, edges: gJson.edges.length });
-        routerRef.current = new CampusRouter(gJson, tJson, {
-          parks: ctxBundle.parks,
-          water: ctxBundle.water,
-          jogging: jJson,
-        });
 
         // Sensible default origin near UM Main Entrance for quick route testing
         const defaultOrigin =
@@ -641,7 +668,35 @@ export function App() {
           null;
         setOriginItem(defaultOrigin);
 
+        // Stage 1 complete: reveal interactive 3D map immediately
         setLoading(false);
+
+        // Stage 2: finish rooms + graph hydration without blocking initial map paint
+        const [roomRes, graphRes] = await Promise.all([roomReq, graphReq]);
+        if (cancelled) return;
+        if (!roomRes.ok || !graphRes.ok) {
+          throw new Error('Failed to load UM indoor rooms or routing graph');
+        }
+
+        const [rJson, gJson] = (await Promise.all([roomRes.json(), graphRes.json()])) as [
+          GeoJSON.FeatureCollection,
+          GraphData,
+        ];
+        if (cancelled) return;
+
+        setRoomsGeo(rJson);
+        setGraphStats({ nodes: gJson.nodes.length, edges: gJson.edges.length });
+
+        // Micro-yield so any pending map paint commits cleanly before constructing router indices
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+        if (cancelled) return;
+
+        routerRef.current = new CampusRouter(gJson, tJson, {
+          parks: ctxBundle.parks,
+          water: ctxBundle.water,
+          jogging: jJson,
+        });
+        setRouterReady(true);
       } catch (err) {
         if (!cancelled) {
           setLoadError(err instanceof Error ? err.message : 'Unable to load map dataset');
@@ -736,6 +791,86 @@ export function App() {
     };
   }, [refreshCampusWeather]);
 
+  // Clear environmental map probe if user switches to an incompatible map type
+  useEffect(() => {
+    setMapProbe((prev) => {
+      if (!prev) return null;
+      if (envOverlay === prev.kind) return prev;
+      return null;
+    });
+  }, [envOverlay]);
+
+  // Poll live Prasarana RapidKL GTFS-RT bus positions every 30s when live tracking is active
+  useEffect(() => {
+    if (!liveTrackingEnabled || transitData.routes.length === 0) {
+      setLiveGpsVehicles([]);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const poll = async () => {
+      const gps = await fetchLivePrasaranaVehicles(transitData, controller.signal);
+      if (!cancelled) {
+        setLiveGpsVehicles(gps);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 30000);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [liveTrackingEnabled, transitData]);
+
+  // Smooth 3-second timetable clock tick for live transit vehicle progression on the 3D map
+  useEffect(() => {
+    if (!liveTrackingEnabled || !visibility.busRoutes || navActive) return;
+    const timer = window.setInterval(() => {
+      setLiveClockMs(Date.now());
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [liveTrackingEnabled, visibility.busRoutes, navActive]);
+
+  const allLiveVehicles = useMemo<LiveTransitVehicle[]>(() => {
+    if (!liveTrackingEnabled || transitData.routes.length === 0) return [];
+    return buildScheduleSyncedVehicles(transitData, liveGpsVehicles, new Date(liveClockMs));
+  }, [liveTrackingEnabled, transitData, liveGpsVehicles, liveClockMs]);
+
+  // Refresh KL live corridor traffic model & optional TomTom speed overrides every 2 minutes
+  useEffect(() => {
+    let cancelled = false;
+    let firstCheck = true;
+    const controller = new AbortController();
+    const refreshTraffic = async () => {
+      try {
+        const summary = await fetchLiveCorridorTrafficSummary(new Date(), controller.signal);
+        if (!cancelled && (!firstCheck || summary.source === 'tomtom-live')) {
+          setTrafficClockMs(Date.now());
+        }
+      } catch {
+        // Fallback rush-hour model remains active
+      } finally {
+        firstCheck = false;
+      }
+    };
+    void refreshTraffic();
+    const timer = window.setInterval(() => {
+      void refreshTraffic();
+    }, 120000);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const trafficGeoJson = useMemo<GeoJSON.FeatureCollection>(() => {
+    return buildTrafficOverlayGeoJson(context.roads, new Date(trafficClockMs));
+  }, [context.roads, trafficClockMs]);
+
   // Structured lookup tables
   const allFaculties = useMemo<FacultyProps[]>(() => {
     return facultiesGeo.features.map((f) => f.properties as FacultyProps);
@@ -811,21 +946,30 @@ export function App() {
     }));
   }, [filledStops]);
 
-  // Compute active standard Directions route whenever origin/stops/dest/mode/stepFree/scenic change
-  const computedRoute = useMemo<ComputedRoute | null>(() => {
-    if (!routerRef.current || !originItem || !destItem) return null;
-    if (filledStops.length === 0 && originItem.id === destItem.id && originItem.kind === destItem.kind) return null;
-    return routerRef.current.computeMultiStopRoute(originItem, filledStops, destItem, routeMode, {
+  // Compute primary + alternative routes whenever origin/stops/dest/mode/stepFree/scenic change
+  useEffect(() => {
+    setSelectedRouteIndex(0);
+  }, [originItem, filledStops, destItem, routeMode, stepFree, scenicRoute]);
+
+  const alternativeRoutes = useMemo<ComputedRoute[]>(() => {
+    if (!routerReady || !routerRef.current || !originItem || !destItem) return [];
+    if (filledStops.length === 0 && originItem.id === destItem.id && originItem.kind === destItem.kind) return [];
+    return routerRef.current.computeRouteAlternatives(originItem, filledStops, destItem, routeMode, {
       stepFree,
       scenic: scenicRoute,
     });
-  }, [originItem, filledStops, destItem, routeMode, stepFree, scenicRoute, loading]);
+  }, [originItem, filledStops, destItem, routeMode, stepFree, scenicRoute, routerReady, trafficClockMs]);
+
+  const computedRoute = useMemo<ComputedRoute | null>(() => {
+    if (alternativeRoutes.length === 0) return null;
+    return alternativeRoutes[selectedRouteIndex] ?? alternativeRoutes[0] ?? null;
+  }, [alternativeRoutes, selectedRouteIndex]);
 
   // Compute active Custom Drawn Route whenever anchors/mode/snap change
   const customComputedRoute = useMemo<ComputedRoute | null>(() => {
-    if (customAnchors.length < 2) return null;
+    if (!routerReady || customAnchors.length < 2) return null;
     return computeCustomRoute(routerRef.current, customAnchors, customMode, customSnap);
-  }, [customAnchors, customMode, customSnap, loading]);
+  }, [customAnchors, customMode, customSnap, routerReady]);
 
   const customWaypoints = useMemo<RouteWaypoint[]>(() => {
     return customAnchors.slice(1, -1).map((a, idx) => ({
@@ -860,8 +1004,9 @@ export function App() {
 
   // Multi-modal comparison across Walk, Bike, Bus, and Drive
   const modeComparison = useMemo(() => {
+    if (!routerReady) return { walk: null, bike: null, bus: null, drive: null };
     return compareAllModes(routerRef.current, originItem, destItem, stepFree, filledStops, scenicRoute);
-  }, [originItem, filledStops, destItem, stepFree, scenicRoute, loading]);
+  }, [originItem, filledStops, destItem, stepFree, scenicRoute, routerReady]);
 
   // Route elevation profiles (gain/drop, interactive SVG chart, steep-hill step tags)
   const routeElevationProfile = useMemo(
@@ -1478,8 +1623,11 @@ export function App() {
   // Apply URL query parameters (?custom=..., ?place=..., or ?from=...&to=...&name=...) once data is loaded
   useEffect(() => {
     if (loading || appliedUrlRef.current || searchItems.length === 0) return;
-    appliedUrlRef.current = true;
     const params = parseAtlasUrlParams(window.location.search);
+    if ((params.customEncoded || (params.fromKey && params.toKey)) && !routerReady) {
+      return;
+    }
+    appliedUrlRef.current = true;
 
     if (params.customEncoded) {
       const decoded = decodeCustomAnchors(params.customEncoded);
@@ -1534,7 +1682,7 @@ export function App() {
         handleSelectSearchItem(placeIt);
       }
     }
-  }, [loading, searchItems.length, searchItemByKey, handleSelectSearchItem, sendCamera]);
+  }, [loading, routerReady, searchItems.length, searchItemByKey, handleSelectSearchItem, sendCamera]);
 
   const resolveTargetToSearchItem = useCallback(
     (target: { kind: 'faculty' | 'building' | 'room' | 'poi'; id: string }): SearchItem | null => {
@@ -1866,6 +2014,147 @@ export function App() {
     }
   }, []);
 
+  const handleFocusRouteOnMap = useCallback(
+    (route: TransitRoute) => {
+      setVisibility((v) => ({ ...v, busRoutes: true }));
+      const matchingFeat = transitData.geojson.features.find(
+        (f) => String((f.properties as Record<string, unknown> | null)?.id ?? '') === route.id,
+      );
+      let coords: [number, number][] = [];
+      if (matchingFeat && matchingFeat.geometry.type === 'LineString') {
+        coords = matchingFeat.geometry.coordinates as [number, number][];
+      } else {
+        coords = route.stops.map((s) => s.coord);
+      }
+      const b = coordsBounds(coords);
+      if (b) {
+        const isRail = route.service_kind === 'rapidkl-rail';
+        sendCamera({
+          bounds: b,
+          padding: {
+            top: 90,
+            bottom: window.innerWidth <= 900 ? 290 : 90,
+            left: window.innerWidth <= 900 ? 28 : 472,
+            right: 84,
+          },
+          pitch: isRail ? 38 : 48,
+        });
+      }
+    },
+    [transitData.geojson.features, sendCamera],
+  );
+
+  const handleFocusVehicle = useCallback(
+    (vehicle: LiveTransitVehicle) => {
+      setHighlightedTransitId(vehicle.routeId);
+      setVisibility((v) => ({ ...v, busRoutes: true }));
+      sendCamera({
+        center: [vehicle.lng, vehicle.lat],
+        zoom: vehicle.serviceKind === 'rapidkl-rail' ? 15.2 : 16.8,
+        pitch: 48,
+      });
+      const badge =
+        vehicle.telemetryMode === 'live-gps'
+          ? 'Live GPS'
+          : vehicle.telemetryMode === 'schedule-live'
+            ? 'Schedule Live'
+            : 'Schedule ETA';
+      setLocationNotice(
+        `${vehicle.routeCode} · ${vehicle.vehicleLabel} (${badge}) · Next ${vehicle.nextStopName}`,
+      );
+    },
+    [sendCamera],
+  );
+
+  const handleSelectLiveVehicleById = useCallback(
+    (vehicleId: string) => {
+      const found = allLiveVehicles.find((v) => v.id === vehicleId);
+      if (found) {
+        handleFocusVehicle(found);
+      }
+    },
+    [allLiveVehicles, handleFocusVehicle],
+  );
+
+  const handleMapProbe = useCallback(
+    (coord: [number, number]) => {
+      if (envOverlay === 'topography') {
+        const sample = sampleTerrainSlopeAtCoord(coord, elevationGrid);
+        if (!sample) {
+          setMapProbe({
+            kind: 'topography',
+            coord,
+            title: 'Topography probe',
+            primaryValue: 'Outside UM DEM',
+            accentColor: '#5f6368',
+            metrics: [
+              { label: 'Lat', value: coord[1].toFixed(4) },
+              { label: 'Lng', value: coord[0].toFixed(4) },
+            ],
+            note: 'High-resolution 5m DEM contours cover Universiti Malaya campus hills.',
+          });
+          return;
+        }
+        setMapProbe({
+          kind: 'topography',
+          coord,
+          title: 'Terrain & Slope',
+          primaryValue: `${sample.elevationM.toFixed(1)} m · ${sample.slopePct.toFixed(1)}%`,
+          accentColor: sample.gradeColor,
+          metrics: [
+            { label: 'Grade', value: sample.gradeLabel },
+            { label: 'Elevation', value: `${Math.round(sample.elevationM)} m ASL` },
+            { label: 'Slope', value: `${sample.slopePct.toFixed(1)}%` },
+          ],
+          note: sample.walkNote,
+        });
+        return;
+      }
+
+      if (envOverlay === 'weather') {
+        const sample = sampleWeatherAtCoord(coord, campusWeather, elevationGrid);
+        setMapProbe({
+          kind: 'weather',
+          coord,
+          title: weatherSubMode === 'rain-clouds' ? 'Local Rain & Clouds' : 'Local Heat & Shade',
+          primaryValue:
+            weatherSubMode === 'rain-clouds'
+              ? `${sample.rainChancePct}% rain · ${sample.feelsLikeC}°C`
+              : `Feels ${sample.feelsLikeC}°C · ${sample.heatLabel}`,
+          accentColor: weatherSubMode === 'rain-clouds' ? '#1a73e8' : sample.heatColor,
+          metrics: [
+            { label: 'Feels like', value: `${sample.feelsLikeC}°C` },
+            { label: 'Rain risk', value: `${sample.rainChancePct}%` },
+            {
+              label: 'Wind',
+              value: `${campusWeather.windKmh} km/h ${campusWeather.windDirectionLabel ?? ''}`.trim(),
+            },
+          ],
+          note: sample.shadeNote,
+        });
+        return;
+      }
+
+      if (envOverlay === 'air-quality') {
+        const sample = sampleAirQualityAtCoord(coord, campusAirQuality);
+        setMapProbe({
+          kind: 'air-quality',
+          coord,
+          title: `Air Quality · ${sample.nearestStation}`,
+          primaryValue: `US AQI ${sample.usAqi} · ${sample.label}`,
+          accentColor: sample.color,
+          metrics: [
+            { label: 'PM2.5', value: `${sample.pm25} µg/m³` },
+            { label: 'PM10', value: `${sample.pm10} µg/m³` },
+            { label: 'NO₂', value: `${campusAirQuality.no2} µg/m³` },
+          ],
+          note: sample.advice,
+        });
+      }
+    },
+    [envOverlay, elevationGrid, campusWeather, weatherSubMode, campusAirQuality],
+  );
+
   // Fit route when computed in Directions mode (when not in live navigation or overview)
   useEffect(() => {
     if (!directionsOpen || navActive || overviewActive || !computedRoute || computedRoute.coordinates.length < 2) return;
@@ -2162,7 +2451,13 @@ export function App() {
 
   const hasInspectorSelection = Boolean(activeFaculty || activeBuilding || activeRoom || activePoi);
   const inspectorOpen = activePanel === 'inspector' && hasInspectorSelection;
-  const hasLeftSheet = inspectorOpen || savedSheetOpen || layersOpen || communityOpen;
+  const hasLeftSheet =
+    inspectorOpen ||
+    savedSheetOpen ||
+    layersOpen ||
+    communityOpen ||
+    zoneDirectoryOpen ||
+    transitHubOpen;
   const floorOffset = directionsOpen || drawOpen || hasLeftSheet ? 484 : 84;
 
   const openDirections = useCallback(() => {
@@ -2186,6 +2481,89 @@ export function App() {
       }
     }
   }, [destItem, activeRoom, activeBuilding, activeFaculty, activePoi, resolveTargetToSearchItem]);
+
+  const handleGuideAction = useCallback(
+    (actionId: string) => {
+      switch (actionId) {
+        case 'toggle-3d':
+          setIs3D((v) => !v);
+          break;
+        case 'reset-campus':
+          resetToCampus();
+          break;
+        case 'open-explore':
+          setOverviewActive(false);
+          setActivePanel('explore');
+          break;
+        case 'focus-search':
+          window.setTimeout(() => {
+            document.querySelector<HTMLInputElement>('.search-bar input')?.focus();
+          }, 80);
+          break;
+        case 'inspect-indoor': {
+          const indoor =
+            allBuildings.find(
+              (b) => b.has_rooms && /dewan tunku|fsktm|engineering|utama/i.test(b.name),
+            ) ?? allBuildings.find((b) => b.has_rooms);
+          if (indoor) {
+            selectBuilding(indoor);
+            setXrayEnabled(true);
+            setLocationNotice(`Indoor 3D cutaway · ${indoor.name}`);
+          } else {
+            setActivePanel('explore');
+          }
+          break;
+        }
+        case 'open-directions':
+          openDirections();
+          break;
+        case 'toggle-traffic':
+          setVisibility((v) => {
+            const next = !v.traffic;
+            setLocationNotice(next ? 'Live KL traffic layer enabled' : 'Traffic layer hidden');
+            return { ...v, traffic: next };
+          });
+          break;
+        case 'open-draw':
+          handleOpenDraw();
+          break;
+        case 'open-transit':
+          setOverviewActive(false);
+          setActivePanel('transit');
+          break;
+        case 'env-weather':
+          setEnvOverlay('weather');
+          break;
+        case 'env-topo':
+          setEnvOverlay('topography');
+          break;
+        case 'env-aqi':
+          setEnvOverlay('air-quality');
+          break;
+        case 'env-standard':
+          setEnvOverlay('none');
+          break;
+        case 'open-community':
+          setOverviewActive(false);
+          setActivePanel('community');
+          break;
+        case 'open-layers':
+          setOverviewActive(false);
+          setActivePanel('layers');
+          break;
+        case 'open-saved':
+          setOverviewActive(false);
+          setActivePanel('saved');
+          break;
+        case 'toggle-dark':
+          setDarkMode((v) => !v);
+          break;
+        default:
+          break;
+      }
+    },
+    [allBuildings, handleOpenDraw, openDirections, resetToCampus, selectBuilding],
+  );
 
   const clearSelection = useCallback(() => {
     setActivePoi(null);
@@ -2225,7 +2603,19 @@ export function App() {
   }, [userLocation, requestUserLocation]);
 
   const bannerInfo = useMemo(() => {
-    if (navActive || overviewActive || directionsOpen || drawOpen || layersOpen || savedSheetOpen || communityOpen) return null;
+    if (
+      navActive ||
+      overviewActive ||
+      directionsOpen ||
+      drawOpen ||
+      layersOpen ||
+      savedSheetOpen ||
+      communityOpen ||
+      zoneDirectoryOpen ||
+      transitHubOpen
+    ) {
+      return null;
+    }
     if (activeRoom) {
       return {
         code: activeFaculty?.code ?? 'RM',
@@ -2256,7 +2646,21 @@ export function App() {
       return { code: undefined, accent: undefined, title: activePoi.title, subtitle: activePoi.subtitle };
     }
     return null;
-  }, [navActive, overviewActive, directionsOpen, drawOpen, layersOpen, savedSheetOpen, communityOpen, activeRoom, activeBuilding, activeFaculty, activePoi]);
+  }, [
+    navActive,
+    overviewActive,
+    directionsOpen,
+    drawOpen,
+    layersOpen,
+    savedSheetOpen,
+    communityOpen,
+    zoneDirectoryOpen,
+    transitHubOpen,
+    activeRoom,
+    activeBuilding,
+    activeFaculty,
+    activePoi,
+  ]);
 
   const highlightedTransitRoute = useMemo(() => {
     if (!highlightedTransitId) return null;
@@ -2331,6 +2735,13 @@ export function App() {
         visibility={visibility}
         userLocation={puckActive ? null : userLocation}
         route={showRouteOnMap ? activeDisplayRoute : null}
+        alternativeRoutes={
+          showRouteOnMap && activeRouteSource === 'directions' && !navActive && !overviewActive
+            ? alternativeRoutes
+            : []
+        }
+        selectedRouteIndex={selectedRouteIndex}
+        trafficGeoJson={trafficGeoJson}
         originCoord={mapOriginCoord}
         destCoord={mapDestCoord}
         stopWaypoints={showRouteOnMap ? activeDisplayWaypoints : []}
@@ -2344,8 +2755,13 @@ export function App() {
         drawMode={drawOpen && !navActive && !overviewActive}
         customAnchors={drawOpen && !navActive && !overviewActive ? customAnchors : []}
         elevationGrid={elevationGrid}
+        weather={campusWeather}
+        weatherSubMode={weatherSubMode}
         airQuality={campusAirQuality}
         envOverlay={envOverlay}
+        liveVehicles={allLiveVehicles}
+        showLiveVehicles={liveTrackingEnabled && !navActive}
+        probeCoord={mapProbe?.coord ?? null}
         communityPlaces={allCommunityPlaces}
         campusReports={activeCampusReports}
         communityPickMode={communityPickMode}
@@ -2354,6 +2770,7 @@ export function App() {
         onMoveDrawAnchor={handleMoveDrawAnchor}
         onRemoveDrawAnchor={handleRemoveDrawAnchor}
         onCommitRouteDrag={handleCommitRouteDrag}
+        onSelectAlternativeRoute={setSelectedRouteIndex}
         onUserMapDrag={() => {
           if (navActive) setNavFollow(false);
           if (overviewActive && overviewSimulating) setOverviewFollow(false);
@@ -2364,6 +2781,8 @@ export function App() {
         onSelectPoi={selectPoiById}
         onSelectCommunityPlace={handleSelectCommunityPlace}
         onSelectCampusReport={handleSelectCampusReport}
+        onSelectLiveVehicle={handleSelectLiveVehicleById}
+        onMapProbe={handleMapProbe}
         onPickCoordinate={handlePickCoordinate}
         onCommunityPickCoord={(coord, labelHint) => {
           setCommunityPickedCoord(coord);
@@ -2467,6 +2886,7 @@ export function App() {
         mapType={envOverlay}
         layersOpen={layersOpen}
         drawOpen={drawOpen}
+        guideOpen={guideOpen}
         is3D={is3D}
         darkMode={darkMode}
         locating={locating}
@@ -2480,6 +2900,7 @@ export function App() {
           togglePanel('layers');
         }}
         onToggleDraw={handleOpenDraw}
+        onOpenGuide={() => setGuideOpen((v) => !v)}
         onLocate={handleLocate}
         onToggle3D={() => setIs3D((v) => !v)}
         onToggleDarkMode={() => setDarkMode((v) => !v)}
@@ -2525,16 +2946,23 @@ export function App() {
           onRefreshWeather={() => {
             void refreshCampusWeather();
           }}
+          onShowWeatherMap={() => setEnvOverlay('weather')}
           onShowAirQualityMap={() => setEnvOverlay('air-quality')}
+          onShowTopographyMap={() => setEnvOverlay('topography')}
         />
       )}
 
       <EnvironmentalMapLegend
         mode={envOverlay}
+        weatherSubMode={weatherSubMode}
         minElevationM={elevationGrid?.minM ?? 27}
         maxElevationM={elevationGrid?.maxM ?? 112}
+        weather={campusWeather}
         airQuality={campusAirQuality}
+        probeReading={mapProbe}
         hidden={navActive || overviewActive}
+        onChangeWeatherSubMode={setWeatherSubMode}
+        onClearProbe={() => setMapProbe(null)}
         onClose={() => setEnvOverlay('none')}
       />
 
@@ -2671,6 +3099,8 @@ export function App() {
         stepFree={stepFree}
         scenicRoute={scenicRoute}
         route={computedRoute}
+        alternativeRoutes={alternativeRoutes}
+        selectedRouteIndex={selectedRouteIndex}
         routeName={routeName}
         elevationProfile={routeElevationProfile}
         weather={campusWeather}
@@ -2689,6 +3119,7 @@ export function App() {
           setDestItem(it);
         }}
         onChangeRouteName={setRouteName}
+        onSelectRouteIndex={setSelectedRouteIndex}
         onAddStop={handleAddStop}
         onUpdateStop={handleUpdateStop}
         onRemoveStop={handleRemoveStop}
@@ -2704,6 +3135,9 @@ export function App() {
           setRouteMode(m);
           if (m === 'bus' && !visibility.busRoutes) {
             setVisibility((v) => ({ ...v, busRoutes: true }));
+          }
+          if (m === 'drive' && !visibility.traffic) {
+            setVisibility((v) => ({ ...v, traffic: true }));
           }
         }}
         onToggleStepFree={setStepFree}
@@ -2875,6 +3309,15 @@ export function App() {
         onClose={() => setShareModalOpen(false)}
       />
 
+      <AtlasGuideModal
+        open={guideOpen && !navActive}
+        is3D={is3D}
+        darkMode={darkMode}
+        envOverlay={envOverlay}
+        onExecuteAction={handleGuideAction}
+        onClose={() => setGuideOpen(false)}
+      />
+
       <FloorControls
         building={activeBuilding}
         rooms={buildingRooms}
@@ -2887,28 +3330,48 @@ export function App() {
       />
 
       <ZoneDirectoryModal
-        open={zoneDirectoryOpen}
+        open={zoneDirectoryOpen && !navActive}
         zones={allFaculties}
         activeZoneId={activeFaculty?.id}
+        elevationGrid={elevationGrid}
         onSelectZone={(zone) => {
           selectFaculty(zone);
+        }}
+        onPreviewZone={(zone) => {
+          sendCamera({
+            center: zone.center,
+            zoom: zone.zoom || 17.2,
+            pitch: zone.pitch || 54,
+            bearing: zone.bearing ?? -16,
+          });
+        }}
+        onNavigateZone={(zone) => {
+          handleNavigateTo({ kind: 'faculty', id: zone.id });
         }}
         onClose={closeActivePanel}
       />
 
       <TransitHubModal
-        open={transitHubOpen}
+        open={transitHubOpen && !navActive}
         routes={transitData.routes}
+        liveVehicles={allLiveVehicles}
+        liveTrackingEnabled={liveTrackingEnabled}
+        liveGpsCount={liveGpsVehicles.length}
         highlightedRouteId={highlightedTransitId}
+        onToggleLiveTracking={setLiveTrackingEnabled}
         onHighlightRoute={handleHighlightTransitRoute}
+        onFocusRouteOnMap={handleFocusRouteOnMap}
         onSelectStop={(stop, route) => {
-          closeActivePanel();
-          sendCamera({ center: stop.coord, zoom: 17.8, pitch: 54 });
+          if (window.innerWidth <= 900) {
+            closeActivePanel();
+          }
+          sendCamera({ center: stop.coord, zoom: 17.4, pitch: 52 });
           setLocationNotice(`${route.code} · ${stop.name}`);
         }}
         onNavigateToStop={(stop) => {
           handleNavigateToCoord(stop.coord, stop.name);
         }}
+        onFocusVehicle={handleFocusVehicle}
         onClose={closeActivePanel}
       />
 

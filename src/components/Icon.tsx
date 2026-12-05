@@ -75,7 +75,8 @@ export type IconName =
   | 'streetView'
   | 'mapType'
   | 'satellite'
-  | 'minus';
+  | 'minus'
+  | 'help';
 
 const PATHS: Record<IconName, ReactNode> = {
   search: (
@@ -489,6 +490,13 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   minus: <path d="M5 12h14" />,
+  help: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M9.4 9.3a2.7 2.7 0 0 1 5.1.9c0 1.8-2.5 2.2-2.5 3.8" />
+      <circle cx="12" cy="17.2" r="0.85" fill="currentColor" stroke="none" />
+    </>
+  ),
 };
 
 export interface IconProps {

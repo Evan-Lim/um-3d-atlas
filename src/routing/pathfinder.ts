@@ -8,6 +8,11 @@ import type {
   TransitData,
   TransitRoute,
 } from '../types/map';
+import {
+  evaluateRoadCongestion,
+  getDriveEdgeTrafficFactor,
+  type TrafficLevel,
+} from '../utils/trafficUtils';
 
 const METERS_PER_LAT = 110540;
 const METERS_PER_LON = 111320 * Math.cos((3.122 * Math.PI) / 180);
@@ -152,12 +157,15 @@ function collectSampleCoords(fc: GeoJSON.FeatureCollection | undefined, maxStrid
   return pts;
 }
 
+const NODE_GRID_CELL_DEG = 0.0015; // ~166m at KL latitude
+
 export class CampusRouter {
   private nodes: [number, number][];
   private adj: AdjEdge[][];
   private drivableNodes: Set<number>;
   private bikeableNodes: Set<number>;
   private accessibleNodes: Set<number>;
+  private nodeGrid: Map<number, number[]>;
   private nodeScenicScore: Float32Array;
   private scenicAnchorNodes: number[] = [];
   private transitRoutes: TransitRoute[] = [];
@@ -169,9 +177,23 @@ export class CampusRouter {
     this.drivableNodes = new Set();
     this.bikeableNodes = new Set();
     this.accessibleNodes = new Set();
+    this.nodeGrid = new Map();
     this.nodeScenicScore = new Float32Array(graph.nodes.length);
 
-    for (const [u, v, dist, kind, flags, name] of graph.edges) {
+    for (let i = 0; i < graph.nodes.length; i += 1) {
+      const [lon, lat] = graph.nodes[i];
+      const key = this.gridKey(this.gridX(lon), this.gridY(lat));
+      const bucket = this.nodeGrid.get(key);
+      if (bucket) {
+        bucket.push(i);
+      } else {
+        this.nodeGrid.set(key, [i]);
+      }
+    }
+
+    const namesTable = graph.names;
+    for (const [u, v, dist, kind, flags, nameRef] of graph.edges) {
+      const name = typeof nameRef === 'number' ? (namesTable?.[nameRef] ?? '') : nameRef;
       this.adj[u].push({ to: v, dist, kind, flags, name });
       this.adj[v].push({ to: u, dist, kind, flags, name });
       if (flags & 1) {
@@ -203,41 +225,61 @@ export class CampusRouter {
     }
   }
 
+  private gridX(lon: number): number {
+    return Math.floor((lon - 100.0) / NODE_GRID_CELL_DEG);
+  }
+
+  private gridY(lat: number): number {
+    return Math.floor((lat - 2.0) / NODE_GRID_CELL_DEG);
+  }
+
+  private gridKey(gx: number, gy: number): number {
+    return ((gx & 0xffff) << 16) | (gy & 0xffff);
+  }
+
   private computeScenicScores(ctx: ScenicContextData) {
     const waterPts = collectSampleCoords(ctx.water, 2);
     const parkPts = collectSampleCoords(ctx.parks, 3);
     const jogPts = collectSampleCoords(ctx.jogging, 3);
+    const n = this.nodes.length;
+    const waterScores = new Float32Array(n);
+    const parkScores = new Float32Array(n);
+    const jogScores = new Float32Array(n);
+
+    const stampRadius = (
+      pts: [number, number][],
+      radiusM: number,
+      maxWeight: number,
+      target: Float32Array,
+    ) => {
+      for (let p = 0; p < pts.length; p += 1) {
+        const pt = pts[p];
+        const gx = this.gridX(pt[0]);
+        const gy = this.gridY(pt[1]);
+        for (let dx = -1; dx <= 1; dx += 1) {
+          for (let dy = -1; dy <= 1; dy += 1) {
+            const bucket = this.nodeGrid.get(this.gridKey(gx + dx, gy + dy));
+            if (!bucket) continue;
+            for (let k = 0; k < bucket.length; k += 1) {
+              const ni = bucket[k];
+              const d = distMeters(this.nodes[ni], pt);
+              if (d < radiusM) {
+                const s = maxWeight * (1 - d / radiusM);
+                if (s > target[ni]) target[ni] = s;
+              }
+            }
+          }
+        }
+      }
+    };
+
+    stampRadius(waterPts, 150, 0.55, waterScores);
+    stampRadius(parkPts, 120, 0.42, parkScores);
+    stampRadius(jogPts, 55, 0.48, jogScores);
+
     const candidates: { idx: number; score: number }[] = [];
-
-    for (let i = 0; i < this.nodes.length; i += 1) {
-      const pt = this.nodes[i];
-      let score = 0;
-
-      for (let w = 0; w < waterPts.length; w += 1) {
-        const d = distMeters(pt, waterPts[w]);
-        if (d < 150) {
-          score = Math.max(score, 0.55 * (1 - d / 150));
-          if (score >= 0.52) break;
-        }
-      }
-      let parkBonus = 0;
-      for (let p = 0; p < parkPts.length; p += 1) {
-        const d = distMeters(pt, parkPts[p]);
-        if (d < 120) {
-          parkBonus = Math.max(parkBonus, 0.42 * (1 - d / 120));
-          if (parkBonus >= 0.38) break;
-        }
-      }
-      let jogBonus = 0;
-      for (let j = 0; j < jogPts.length; j += 1) {
-        const d = distMeters(pt, jogPts[j]);
-        if (d < 55) {
-          jogBonus = Math.max(jogBonus, 0.48 * (1 - d / 55));
-          if (jogBonus >= 0.44) break;
-        }
-      }
-
-      const total = Math.min(1, score + parkBonus + jogBonus);
+    for (let i = 0; i < n; i += 1) {
+      const total = Math.min(1, waterScores[i] + parkScores[i] + jogScores[i]);
       this.nodeScenicScore[i] = total;
       if (total >= 0.42 && this.adj[i].length >= 2) {
         candidates.push({ idx: i, score: total });
@@ -269,6 +311,38 @@ export class CampusRouter {
             ? this.accessibleNodes
             : null;
 
+    const gx0 = this.gridX(coord[0]);
+    const gy0 = this.gridY(coord[1]);
+    const maxRing = 18;
+    let stopRing = maxRing;
+
+    for (let ring = 0; ring <= stopRing; ring += 1) {
+      for (let dx = -ring; dx <= ring; dx += 1) {
+        for (let dy = -ring; dy <= ring; dy += 1) {
+          if (ring > 0 && Math.abs(dx) !== ring && Math.abs(dy) !== ring) continue;
+          const bucket = this.nodeGrid.get(this.gridKey(gx0 + dx, gy0 + dy));
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k += 1) {
+            const idx = bucket[k];
+            if (filterSet && !filterSet.has(idx)) continue;
+            const d = distMeters(coord, this.nodes[idx]);
+            if (d < bestD) {
+              bestD = d;
+              bestIdx = idx;
+            }
+          }
+        }
+      }
+      if (bestD < Infinity && ring * 165 > bestD + 165) {
+        break;
+      }
+      if (bestD < Infinity && stopRing === maxRing) {
+        stopRing = Math.min(maxRing, ring + 1);
+      }
+    }
+
+    if (bestD < Infinity) return bestIdx;
+
     for (let i = 0; i < this.nodes.length; i++) {
       if (filterSet && !filterSet.has(i)) continue;
       const d = distMeters(coord, this.nodes[i]);
@@ -280,47 +354,60 @@ export class CampusRouter {
     return bestIdx;
   }
 
+  private edgeKey(u: number, v: number): string {
+    return u < v ? `${u}:${v}` : `${v}:${u}`;
+  }
+
   private edgeWeight(
     edge: AdjEdge,
+    fromNode: number,
     mode: 'walk' | 'bike' | 'drive',
     stepFree: boolean,
     scenic = false,
+    penalizedEdges?: Set<string>,
+    trafficDate?: Date,
   ): number {
+    const penalty = penalizedEdges?.has(this.edgeKey(fromNode, edge.to)) ? 2.35 : 1.0;
+
     if (mode === 'drive') {
-      return edge.flags & 1 ? edge.dist : Infinity;
+      if (!(edge.flags & 1)) return Infinity;
+      const tf = trafficDate
+        ? getDriveEdgeTrafficFactor(edge.name, this.nodes[edge.to], trafficDate)
+        : 1.0;
+      return edge.dist * (1 + (tf - 1) * 0.48) * penalty;
     }
     if (scenic) {
       const green = this.nodeScenicScore[edge.to] || 0;
       const greenDiscount = 1 - green * 0.42; // up to 42% preference for lakes, parks, & jogging paths
       if (mode === 'bike') {
         if (edge.kind === 3 || !((edge.flags & 1) || (edge.flags & 2))) return Infinity;
-        if (edge.kind === 1 || edge.kind === 2) return edge.dist * 0.78 * greenDiscount;
-        return edge.dist * 1.45 * greenDiscount;
+        if (edge.kind === 1 || edge.kind === 2) return edge.dist * 0.78 * greenDiscount * penalty;
+        return edge.dist * 1.45 * greenDiscount * penalty;
       }
       if (stepFree && (edge.kind === 3 || !(edge.flags & 2))) return Infinity;
-      if (edge.kind === 1) return edge.dist * 0.72 * greenDiscount;
-      if (edge.kind === 2) return edge.dist * 0.76 * greenDiscount;
-      if (edge.kind === 3) return edge.dist * 1.32;
+      if (edge.kind === 1) return edge.dist * 0.72 * greenDiscount * penalty;
+      if (edge.kind === 2) return edge.dist * 0.76 * greenDiscount * penalty;
+      if (edge.kind === 3) return edge.dist * 1.32 * penalty;
       // Strongly discourage motor roads on meandering scenic walks
-      return edge.dist * 1.78 * greenDiscount;
+      return edge.dist * 1.78 * greenDiscount * penalty;
     }
     if (mode === 'bike') {
       // Strictly avoid stairs; prefer campus roads and paved paths
       if (edge.kind === 3 || !((edge.flags & 1) || (edge.flags & 2))) return Infinity;
-      if (edge.kind === 0) return edge.dist * 0.92;
-      if (edge.kind === 1) return edge.dist * 1.0;
-      return edge.dist * 1.08;
+      if (edge.kind === 0) return edge.dist * 0.92 * penalty;
+      if (edge.kind === 1) return edge.dist * 1.0 * penalty;
+      return edge.dist * 1.08 * penalty;
     }
     if (stepFree) {
       if (edge.kind === 3 || !(edge.flags & 2)) return Infinity;
-      if (edge.kind === 2) return edge.dist * 0.9;
-      if (edge.kind === 0) return edge.dist * 1.15;
-      return edge.dist;
+      if (edge.kind === 2) return edge.dist * 0.9 * penalty;
+      if (edge.kind === 0) return edge.dist * 1.15 * penalty;
+      return edge.dist * penalty;
     }
-    if (edge.kind === 2) return edge.dist * 0.85;
-    if (edge.kind === 1) return edge.dist * 0.96;
-    if (edge.kind === 3) return edge.dist * 1.12;
-    return edge.dist * 1.22;
+    if (edge.kind === 2) return edge.dist * 0.85 * penalty;
+    if (edge.kind === 1) return edge.dist * 0.96 * penalty;
+    if (edge.kind === 3) return edge.dist * 1.12 * penalty;
+    return edge.dist * 1.22 * penalty;
   }
 
   private runAStar(
@@ -329,6 +416,8 @@ export class CampusRouter {
     mode: 'walk' | 'bike' | 'drive',
     stepFree: boolean,
     scenic = false,
+    penalizedEdges?: Set<string>,
+    trafficDate?: Date,
   ): { nodeSeq: number[]; edgeSeq: AdjEdge[] } | null {
     const n = this.nodes.length;
     const gScore = new Float64Array(n).fill(Infinity);
@@ -336,15 +425,17 @@ export class CampusRouter {
     const parentEdge: (AdjEdge | null)[] = new Array(n).fill(null);
     const closed = new Uint8Array(n);
 
-    const hScale = scenic
-      ? 0.42
-      : mode === 'drive'
-        ? 1.0
-        : mode === 'bike'
-          ? 0.9
-          : stepFree
-            ? 0.88
-            : 0.82;
+    const hScale = penalizedEdges?.size
+      ? 0.65
+      : scenic
+        ? 0.42
+        : mode === 'drive'
+          ? 0.96
+          : mode === 'bike'
+            ? 0.9
+            : stepFree
+              ? 0.88
+              : 0.82;
     const goalCoord = this.nodes[goalIdx];
 
     gScore[startIdx] = 0;
@@ -364,7 +455,7 @@ export class CampusRouter {
 
       for (const edge of this.adj[u]) {
         if (closed[edge.to]) continue;
-        const w = this.edgeWeight(edge, mode, stepFree, scenic);
+        const w = this.edgeWeight(edge, u, mode, stepFree, scenic, penalizedEdges, trafficDate);
         if (!Number.isFinite(w)) continue;
         const tentative = gScore[u] + w;
         if (tentative < gScore[edge.to]) {
@@ -576,25 +667,44 @@ export class CampusRouter {
     return wrapped.length >= 2 ? wrapped : [boardCoord, alightCoord];
   }
 
-  private computeBusRoute(
-    origin: SearchItem,
-    dest: SearchItem,
-    stepFree: boolean,
-  ): ComputedRoute | null {
-    if (this.transitRoutes.length === 0) {
-      return this.computeWalkOrDrive(origin, dest, 'walk', stepFree);
+  private routeOverlapRatio(a: [number, number][], b: [number, number][]): number {
+    if (a.length < 2 || b.length < 2) return 1;
+    const strideA = Math.max(1, Math.floor(a.length / 26));
+    const strideB = Math.max(1, Math.floor(b.length / 24));
+    const samplesA: [number, number][] = [];
+    for (let i = 0; i < a.length; i += strideA) samplesA.push(a[i]);
+    let matched = 0;
+    let total = 0;
+    for (let j = 0; j < b.length; j += strideB) {
+      total += 1;
+      const pt = b[j];
+      for (let k = 0; k < samplesA.length; k += 1) {
+        if (distMeters(pt, samplesA[k]) <= 28) {
+          matched += 1;
+          break;
+        }
+      }
     }
+    return total > 0 ? matched / total : 1;
+  }
 
-    const startNode =
-      !stepFree && origin.entrance_node >= 0 && origin.entrance_node < this.nodes.length
-        ? origin.entrance_node
-        : this.findNearestNode(origin.center, 'walk', stepFree);
-    const goalNode =
-      !stepFree && dest.entrance_node >= 0 && dest.entrance_node < this.nodes.length
-        ? dest.entrance_node
-        : this.findNearestNode(dest.center, 'walk', stepFree);
+  private collectMidPathPenaltySet(nodeSeq: number[], existing?: Set<string>): Set<string> {
+    const out = new Set<string>(existing ?? []);
+    if (nodeSeq.length < 6) return out;
+    const lo = Math.max(1, Math.floor(nodeSeq.length * 0.16));
+    const hi = Math.min(nodeSeq.length - 1, Math.ceil(nodeSeq.length * 0.84));
+    for (let i = lo; i < hi; i += 1) {
+      out.add(this.edgeKey(nodeSeq[i - 1], nodeSeq[i]));
+    }
+    return out;
+  }
 
-    // Direct 1-bus candidates
+  private collectBusCandidates(origin: SearchItem, dest: SearchItem): {
+    legs: { route: TransitRoute; boardIdx: number; alightIdx: number; busDistM: number; stopCount: number }[];
+    firstStopWalkM: number;
+    lastStopWalkM: number;
+    scoreMin: number;
+  }[] {
     interface BusCandidate {
       legs: { route: TransitRoute; boardIdx: number; alightIdx: number; busDistM: number; stopCount: number }[];
       firstStopWalkM: number;
@@ -602,7 +712,14 @@ export class CampusRouter {
       scoreMin: number;
     }
 
-    let best: BusCandidate | null = null;
+    const bestByKey = new Map<string, BusCandidate>();
+    const consider = (cand: BusCandidate) => {
+      const key = cand.legs.map((l) => l.route.id).join('>');
+      const prev = bestByKey.get(key);
+      if (!prev || cand.scoreMin < prev.scoreMin) {
+        bestByKey.set(key, cand);
+      }
+    };
 
     const legDistance = (r: TransitRoute, i: number, j: number): { dist: number; stops: number } => {
       const m = r.leg_distances_m.length;
@@ -624,30 +741,26 @@ export class CampusRouter {
     for (const r of this.transitRoutes) {
       for (let i = 0; i < r.stops.length; i++) {
         const w1 = distMeters(origin.center, r.stops[i].coord);
-        if (w1 > 750) continue;
+        if (w1 > 780) continue;
         for (let j = 0; j < r.stops.length; j++) {
           if (i === j) continue;
-          // For unidirectional/open routes require i < j; circular loops allow wrap
           const isLoop = r.code !== 'D' || j > i;
           if (!isLoop && j < i) continue;
           const w2 = distMeters(r.stops[j].coord, dest.center);
-          if (w2 > 750) continue;
+          if (w2 > 780) continue;
           const { dist: bd, stops } = legDistance(r, i, j);
           if (bd < 180) continue;
           const score = (w1 + w2) / 75 + r.headway_min * 0.45 + bd / 360;
-          if (!best || score < best.scoreMin) {
-            best = {
-              legs: [{ route: r, boardIdx: i, alightIdx: j, busDistM: bd, stopCount: stops }],
-              firstStopWalkM: w1,
-              lastStopWalkM: w2,
-              scoreMin: score,
-            };
-          }
+          consider({
+            legs: [{ route: r, boardIdx: i, alightIdx: j, busDistM: bd, stopCount: stops }],
+            firstStopWalkM: w1,
+            lastStopWalkM: w2,
+            scoreMin: score,
+          });
         }
       }
     }
 
-    // 1-transfer candidates (especially useful MRT/LRT <-> Residential Colleges via UM Central/DTC)
     for (const r1 of this.transitRoutes) {
       for (let i = 0; i < r1.stops.length; i++) {
         const w1 = distMeters(origin.center, r1.stops[i].coord);
@@ -659,7 +772,7 @@ export class CampusRouter {
           for (const r2 of this.transitRoutes) {
             if (r2.id === r1.id) continue;
             for (let t2 = 0; t2 < r2.stops.length; t2++) {
-              if (distMeters(r1.stops[t1].coord, r2.stops[t2].coord) > 120) continue;
+              if (distMeters(r1.stops[t1].coord, r2.stops[t2].coord) > 130) continue;
               for (let j = 0; j < r2.stops.length; j++) {
                 if (j === t2) continue;
                 const w2 = distMeters(r2.stops[j].coord, dest.center);
@@ -670,18 +783,16 @@ export class CampusRouter {
                   (w1 + w2) / 75 +
                   (r1.headway_min + r2.headway_min) * 0.4 +
                   (bd1 + bd2) / 360 +
-                  4.5; // transfer penalty
-                if (!best || score < best.scoreMin) {
-                  best = {
-                    legs: [
-                      { route: r1, boardIdx: i, alightIdx: t1, busDistM: bd1, stopCount: s1 },
-                      { route: r2, boardIdx: t2, alightIdx: j, busDistM: bd2, stopCount: s2 },
-                    ],
-                    firstStopWalkM: w1,
-                    lastStopWalkM: w2,
-                    scoreMin: score,
-                  };
-                }
+                  4.5;
+                consider({
+                  legs: [
+                    { route: r1, boardIdx: i, alightIdx: t1, busDistM: bd1, stopCount: s1 },
+                    { route: r2, boardIdx: t2, alightIdx: j, busDistM: bd2, stopCount: s2 },
+                  ],
+                  firstStopWalkM: w1,
+                  lastStopWalkM: w2,
+                  scoreMin: score,
+                });
               }
             }
           }
@@ -689,11 +800,23 @@ export class CampusRouter {
       }
     }
 
-    if (!best) {
-      return this.computeWalkOrDrive(origin, dest, 'walk', stepFree);
-    }
+    return Array.from(bestByKey.values()).sort((a, b) => a.scoreMin - b.scoreMin);
+  }
 
-    // Assemble walk -> bus -> (transfer walk -> bus) -> walk
+  private assembleBusCandidate(
+    origin: SearchItem,
+    dest: SearchItem,
+    stepFree: boolean,
+    startNode: number,
+    goalNode: number,
+    best: {
+      legs: { route: TransitRoute; boardIdx: number; alightIdx: number; busDistM: number; stopCount: number }[];
+      firstStopWalkM: number;
+      lastStopWalkM: number;
+      scoreMin: number;
+    },
+    meta?: { id?: string; variantLabel?: string; isPrimary?: boolean },
+  ): ComputedRoute {
     const firstBoardStop = best.legs[0].route.stops[best.legs[0].boardIdx];
     const lastAlightStop = best.legs[best.legs.length - 1].route.stops[best.legs[best.legs.length - 1].alightIdx];
 
@@ -829,9 +952,12 @@ export class CampusRouter {
     const walkDist = Math.max(0, best.firstStopWalkM + best.lastStopWalkM + connector.startM + connector.endM);
     const busDist = Math.max(0, totalDistanceM - walkDist);
     const waitMin = best.legs.reduce((acc, l) => acc + l.route.headway_min * 0.45, 0);
-    const estimatedMinutes = Math.max(2, Math.round(walkDist / 78 + busDist / 380 + waitMin));
+    const estimatedMinutes = Math.max(2, Math.round(walkDist / 78 + busDist / 420 + waitMin));
 
     return {
+      id: meta?.id,
+      variantLabel: meta?.variantLabel,
+      isPrimary: meta?.isPrimary,
       mode: 'bus',
       stepFreeUsed: stepFree,
       coordinates,
@@ -845,6 +971,36 @@ export class CampusRouter {
       originLabel: origin.title,
       destLabel: dest.title,
     };
+  }
+
+  private computeBusRoute(
+    origin: SearchItem,
+    dest: SearchItem,
+    stepFree: boolean,
+  ): ComputedRoute | null {
+    if (this.transitRoutes.length === 0) {
+      return this.computeWalkOrDrive(origin, dest, 'walk', stepFree);
+    }
+
+    const startNode =
+      !stepFree && origin.entrance_node >= 0 && origin.entrance_node < this.nodes.length
+        ? origin.entrance_node
+        : this.findNearestNode(origin.center, 'walk', stepFree);
+    const goalNode =
+      !stepFree && dest.entrance_node >= 0 && dest.entrance_node < this.nodes.length
+        ? dest.entrance_node
+        : this.findNearestNode(dest.center, 'walk', stepFree);
+
+    const candidates = this.collectBusCandidates(origin, dest);
+    if (candidates.length === 0) {
+      return this.computeWalkOrDrive(origin, dest, 'walk', stepFree);
+    }
+
+    return this.assembleBusCandidate(origin, dest, stepFree, startNode, goalNode, candidates[0], {
+      id: 'bus-primary',
+      variantLabel: 'Recommended',
+      isPrimary: true,
+    });
   }
 
   private computeGreenRatio(nodeSeq: number[], edgeSeq: AdjEdge[]): number {
@@ -861,87 +1017,16 @@ export class CampusRouter {
     return total > 0 ? Math.round((green / total) * 100) : 0;
   }
 
-  private computeWalkOrDrive(
+  private finalizeWalkOrDrive(
     origin: SearchItem,
     dest: SearchItem,
     mode: 'walk' | 'bike' | 'drive',
     stepFree: boolean,
-    scenic = false,
-  ): ComputedRoute | null {
-    const startIdx =
-      mode === 'walk' && !stepFree && origin.entrance_node >= 0 && origin.entrance_node < this.nodes.length
-        ? origin.entrance_node
-        : this.findNearestNode(origin.center, mode, stepFree);
-    const goalIdx =
-      mode === 'walk' && !stepFree && dest.entrance_node >= 0 && dest.entrance_node < this.nodes.length
-        ? dest.entrance_node
-        : this.findNearestNode(dest.center, mode, stepFree);
-
-    const useScenic = scenic && (mode === 'walk' || mode === 'bike');
-    let res = this.runAStar(startIdx, goalIdx, mode, stepFree, useScenic);
-
-    // For scenic meandering routes, try routing gently past a nearby lakeside/park anchor
-    // so the stroll genuinely meanders through UM greenery without absurd detours.
-    if (useScenic && res && this.scenicAnchorNodes.length > 0) {
-      const directDist = res.edgeSeq.reduce((acc, e) => acc + e.dist, 0);
-      if (directDist >= 180) {
-        const directGreen = this.computeGreenRatio(res.nodeSeq, res.edgeSeq);
-        let bestCandidate = res;
-        let bestValue = directGreen + (directDist > 0 ? 0 : 0);
-
-        const eligibleAnchors = this.scenicAnchorNodes
-          .map((anchorIdx) => {
-            const dA = distMeters(this.nodes[startIdx], this.nodes[anchorIdx]);
-            const dB = distMeters(this.nodes[anchorIdx], this.nodes[goalIdx]);
-            return { anchorIdx, approxDetour: (dA + dB) / Math.max(1, directDist), dA, dB };
-          })
-          .filter((a) => a.dA > 75 && a.dB > 75 && a.approxDetour <= 1.52)
-          .sort((a, b) => a.approxDetour - b.approxDetour)
-          .slice(0, 4);
-
-        for (const cand of eligibleAnchors) {
-          const leg1 = this.runAStar(startIdx, cand.anchorIdx, mode, stepFree, true);
-          const leg2 = this.runAStar(cand.anchorIdx, goalIdx, mode, stepFree, true);
-          if (!leg1 || !leg2) continue;
-
-          // Avoid sharp backtracking overlap between legs
-          const leg1Set = new Set(leg1.nodeSeq.slice(0, -1));
-          let overlapCount = 0;
-          for (const nid of leg2.nodeSeq.slice(1)) {
-            if (leg1Set.has(nid)) overlapCount += 1;
-          }
-          if (overlapCount > 3) continue;
-
-          const combinedNodes = [...leg1.nodeSeq, ...leg2.nodeSeq.slice(1)];
-          const combinedEdges = [...leg1.edgeSeq, ...leg2.edgeSeq];
-          const combDist = combinedEdges.reduce((acc, e) => acc + e.dist, 0);
-          const ratio = combDist / Math.max(1, directDist);
-          if (ratio < 1.08 || ratio > 1.58) continue;
-
-          const greenPct = this.computeGreenRatio(combinedNodes, combinedEdges);
-          const scenicScore = greenPct + (this.nodeScenicScore[cand.anchorIdx] || 0) * 24 - (ratio - 1.2) * 18;
-          if (scenicScore > bestValue + 4) {
-            bestValue = scenicScore;
-            bestCandidate = { nodeSeq: combinedNodes, edgeSeq: combinedEdges };
-          }
-        }
-        res = bestCandidate;
-      }
-    }
-
-    if (!res) {
-      if (mode === 'bike') {
-        const accessibleFallback = this.computeWalkOrDrive(origin, dest, 'walk', true, useScenic);
-        if (accessibleFallback) return { ...accessibleFallback, mode: 'bike', stepFreeUsed: true };
-        const walkFallback = this.computeWalkOrDrive(origin, dest, 'walk', false, useScenic);
-        return walkFallback ? { ...walkFallback, mode: 'bike' } : null;
-      }
-      if (mode === 'drive' || stepFree) {
-        return this.computeWalkOrDrive(origin, dest, 'walk', false, false);
-      }
-      return null;
-    }
-
+    useScenic: boolean,
+    res: { nodeSeq: number[]; edgeSeq: AdjEdge[] },
+    trafficDate: Date,
+    meta?: { id?: string; variantLabel?: string; isPrimary?: boolean },
+  ): ComputedRoute {
     const greenPathPct = this.computeGreenRatio(res.nodeSeq, res.edgeSeq);
     const built = this.buildWalkLegs(res.nodeSeq, res.edgeSeq, mode);
     const connector = this.connectPointEnds(origin, dest, built.coordinates, built.segments);
@@ -1015,14 +1100,48 @@ export class CampusRouter {
       coord: dest.center,
     });
 
-    const speedMpm = mode === 'drive' ? 420 : mode === 'bike' ? (useScenic ? 215 : 240) : stepFree ? 68 : useScenic ? 74 : 80;
-    const estimatedMinutes = Math.max(1, Math.round(totalDistanceM / speedMpm));
+    let estimatedMinutes: number;
+    let trafficDelayMin: number | undefined;
+    let trafficLevel: TrafficLevel | undefined;
+
+    if (mode === 'drive') {
+      let weightedSpeedSum = 0;
+      let weightedDist = 0;
+      for (let i = 0; i < res.edgeSeq.length; i += 1) {
+        const e = res.edgeSeq[i];
+        const coord = this.nodes[res.nodeSeq[i + 1]];
+        const c = evaluateRoadCongestion(e.name, 'road', coord, trafficDate);
+        weightedSpeedSum += c.speedFactor * e.dist;
+        weightedDist += e.dist;
+      }
+      const avgSpeedFactor = weightedDist > 0 ? weightedSpeedSum / weightedDist : 0.8;
+      const baseDriveMin = Math.max(1, Math.round(totalDistanceM / 560));
+      const liveDriveMin = Math.max(1, Math.round(totalDistanceM / (560 * Math.max(0.28, avgSpeedFactor))));
+      estimatedMinutes = liveDriveMin;
+      trafficDelayMin = Math.max(0, liveDriveMin - baseDriveMin);
+      trafficLevel =
+        avgSpeedFactor < 0.36
+          ? 'severe'
+          : avgSpeedFactor < 0.56
+            ? 'heavy'
+            : avgSpeedFactor < 0.78
+              ? 'moderate'
+              : 'free';
+    } else {
+      const speedMpm = mode === 'bike' ? (useScenic ? 215 : 240) : stepFree ? 68 : useScenic ? 74 : 80;
+      estimatedMinutes = Math.max(1, Math.round(totalDistanceM / speedMpm));
+    }
 
     return {
+      id: meta?.id,
+      variantLabel: meta?.variantLabel,
+      isPrimary: meta?.isPrimary,
       mode,
       stepFreeUsed: mode === 'bike' || (mode === 'walk' && stepFree),
       scenicUsed: useScenic,
       greenPathPct,
+      trafficDelayMin,
+      trafficLevel,
       coordinates: built.coordinates,
       segments: built.segments,
       totalDistanceM: Math.round(totalDistanceM),
@@ -1034,6 +1153,115 @@ export class CampusRouter {
       originLabel: origin.title,
       destLabel: dest.title,
     };
+  }
+
+  private computeWalkOrDriveRaw(
+    origin: SearchItem,
+    dest: SearchItem,
+    mode: 'walk' | 'bike' | 'drive',
+    stepFree: boolean,
+    scenic = false,
+    penalizedEdges?: Set<string>,
+    trafficDate: Date = new Date(),
+  ): { nodeSeq: number[]; edgeSeq: AdjEdge[] } | null {
+    const startIdx =
+      mode === 'walk' && !stepFree && origin.entrance_node >= 0 && origin.entrance_node < this.nodes.length
+        ? origin.entrance_node
+        : this.findNearestNode(origin.center, mode, stepFree);
+    const goalIdx =
+      mode === 'walk' && !stepFree && dest.entrance_node >= 0 && dest.entrance_node < this.nodes.length
+        ? dest.entrance_node
+        : this.findNearestNode(dest.center, mode, stepFree);
+
+    const useScenic = scenic && (mode === 'walk' || mode === 'bike');
+    let res = this.runAStar(
+      startIdx,
+      goalIdx,
+      mode,
+      stepFree,
+      useScenic,
+      penalizedEdges,
+      mode === 'drive' ? trafficDate : undefined,
+    );
+
+    if (useScenic && res && !penalizedEdges?.size && this.scenicAnchorNodes.length > 0) {
+      const directDist = res.edgeSeq.reduce((acc, e) => acc + e.dist, 0);
+      if (directDist >= 180) {
+        const directGreen = this.computeGreenRatio(res.nodeSeq, res.edgeSeq);
+        let bestCandidate = res;
+        let bestValue = directGreen;
+
+        const eligibleAnchors = this.scenicAnchorNodes
+          .map((anchorIdx) => {
+            const dA = distMeters(this.nodes[startIdx], this.nodes[anchorIdx]);
+            const dB = distMeters(this.nodes[anchorIdx], this.nodes[goalIdx]);
+            return { anchorIdx, approxDetour: (dA + dB) / Math.max(1, directDist), dA, dB };
+          })
+          .filter((a) => a.dA > 75 && a.dB > 75 && a.approxDetour <= 1.52)
+          .sort((a, b) => a.approxDetour - b.approxDetour)
+          .slice(0, 4);
+
+        for (const cand of eligibleAnchors) {
+          const leg1 = this.runAStar(startIdx, cand.anchorIdx, mode, stepFree, true);
+          const leg2 = this.runAStar(cand.anchorIdx, goalIdx, mode, stepFree, true);
+          if (!leg1 || !leg2) continue;
+
+          const leg1Set = new Set(leg1.nodeSeq.slice(0, -1));
+          let overlapCount = 0;
+          for (const nid of leg2.nodeSeq.slice(1)) {
+            if (leg1Set.has(nid)) overlapCount += 1;
+          }
+          if (overlapCount > 3) continue;
+
+          const combinedNodes = [...leg1.nodeSeq, ...leg2.nodeSeq.slice(1)];
+          const combinedEdges = [...leg1.edgeSeq, ...leg2.edgeSeq];
+          const combDist = combinedEdges.reduce((acc, e) => acc + e.dist, 0);
+          const ratio = combDist / Math.max(1, directDist);
+          if (ratio < 1.08 || ratio > 1.58) continue;
+
+          const greenPct = this.computeGreenRatio(combinedNodes, combinedEdges);
+          const scenicScore = greenPct + (this.nodeScenicScore[cand.anchorIdx] || 0) * 24 - (ratio - 1.2) * 18;
+          if (scenicScore > bestValue + 4) {
+            bestValue = scenicScore;
+            bestCandidate = { nodeSeq: combinedNodes, edgeSeq: combinedEdges };
+          }
+        }
+        res = bestCandidate;
+      }
+    }
+
+    return res;
+  }
+
+  private computeWalkOrDrive(
+    origin: SearchItem,
+    dest: SearchItem,
+    mode: 'walk' | 'bike' | 'drive',
+    stepFree: boolean,
+    scenic = false,
+  ): ComputedRoute | null {
+    const trafficDate = new Date();
+    const useScenic = scenic && (mode === 'walk' || mode === 'bike');
+    const res = this.computeWalkOrDriveRaw(origin, dest, mode, stepFree, useScenic, undefined, trafficDate);
+
+    if (!res) {
+      if (mode === 'bike') {
+        const accessibleFallback = this.computeWalkOrDrive(origin, dest, 'walk', true, useScenic);
+        if (accessibleFallback) return { ...accessibleFallback, mode: 'bike', stepFreeUsed: true };
+        const walkFallback = this.computeWalkOrDrive(origin, dest, 'walk', false, useScenic);
+        return walkFallback ? { ...walkFallback, mode: 'bike' } : null;
+      }
+      if (mode === 'drive' || stepFree) {
+        return this.computeWalkOrDrive(origin, dest, 'walk', false, false);
+      }
+      return null;
+    }
+
+    return this.finalizeWalkOrDrive(origin, dest, mode, stepFree, useScenic, res, trafficDate, {
+      id: `${mode}-primary`,
+      variantLabel: useScenic ? 'Scenic Best' : mode === 'drive' ? 'Fastest Traffic' : 'Recommended',
+      isPrimary: true,
+    });
   }
 
   computeRoute(
@@ -1048,6 +1276,191 @@ export class CampusRouter {
       return this.computeBusRoute(origin, dest, stepFree);
     }
     return this.computeWalkOrDrive(origin, dest, mode, stepFree, scenic);
+  }
+
+  /**
+   * Computes primary + up to 2-3 distinct alternative routes (and extra scenic variants when scenic is active).
+   */
+  computeRouteAlternatives(
+    origin: SearchItem,
+    stops: SearchItem[],
+    dest: SearchItem,
+    mode: RouteMode,
+    options?: { stepFree?: boolean; scenic?: boolean },
+  ): ComputedRoute[] {
+    const stepFree = Boolean(options?.stepFree);
+    const scenic = Boolean(options?.scenic);
+    const trafficDate = new Date();
+
+    // Multi-stop itineraries: return primary + 1 alternative when distinct
+    if (stops.length > 0) {
+      const primary = this.computeMultiStopRoute(origin, stops, dest, mode, options);
+      if (!primary) return [];
+      primary.id = `${mode}-multi-1`;
+      primary.variantLabel = scenic ? 'Scenic Best' : 'Recommended';
+      primary.isPrimary = true;
+      return [primary];
+    }
+
+    // Transit alternatives: up to 3 distinct route/transfer combinations
+    if (mode === 'bus') {
+      const candidates = this.collectBusCandidates(origin, dest);
+      if (candidates.length === 0) {
+        return this.computeRouteAlternatives(origin, [], dest, 'walk', options);
+      }
+      const startNode =
+        !stepFree && origin.entrance_node >= 0 && origin.entrance_node < this.nodes.length
+          ? origin.entrance_node
+          : this.findNearestNode(origin.center, 'walk', stepFree);
+      const goalNode =
+        !stepFree && dest.entrance_node >= 0 && dest.entrance_node < this.nodes.length
+          ? dest.entrance_node
+          : this.findNearestNode(dest.center, 'walk', stepFree);
+
+      return candidates.slice(0, 3).map((c, idx) =>
+        this.assembleBusCandidate(origin, dest, stepFree, startNode, goalNode, c, {
+          id: `bus-alt-${idx + 1}`,
+          variantLabel:
+            idx === 0
+              ? 'Fastest'
+              : c.legs.length === 1
+                ? `Direct ${c.legs[0].route.code}`
+                : `Via ${c.legs.map((l) => l.route.code).join(' + ')}`,
+          isPrimary: idx === 0,
+        }),
+      );
+    }
+
+    const useScenic = scenic && (mode === 'walk' || mode === 'bike');
+    const primaryRaw = this.computeWalkOrDriveRaw(origin, dest, mode, stepFree, useScenic, undefined, trafficDate);
+    if (!primaryRaw) {
+      const fallback = this.computeRoute(origin, dest, mode, options);
+      return fallback ? [fallback] : [];
+    }
+
+    const results: ComputedRoute[] = [
+      this.finalizeWalkOrDrive(origin, dest, mode, stepFree, useScenic, primaryRaw, trafficDate, {
+        id: `${mode}-alt-1`,
+        variantLabel: useScenic ? 'Scenic Best' : mode === 'drive' ? 'Fastest' : 'Recommended',
+        isPrimary: true,
+      }),
+    ];
+    const maxRoutes = useScenic ? 4 : 3;
+    const maxDistRatio = useScenic ? 1.72 : 1.48;
+
+    // Extra scenic anchor variants (Lakeside / Rimba Ridge / Park Loop) when scenic mode is on
+    if (useScenic && this.scenicAnchorNodes.length > 0) {
+      const startIdx =
+        mode === 'walk' && !stepFree && origin.entrance_node >= 0 && origin.entrance_node < this.nodes.length
+          ? origin.entrance_node
+          : this.findNearestNode(origin.center, mode, stepFree);
+      const goalIdx =
+        mode === 'walk' && !stepFree && dest.entrance_node >= 0 && dest.entrance_node < this.nodes.length
+          ? dest.entrance_node
+          : this.findNearestNode(dest.center, mode, stepFree);
+
+      const directDist = Math.max(1, results[0].totalDistanceM);
+      const eligible = this.scenicAnchorNodes
+        .map((anchorIdx) => {
+          const dA = distMeters(this.nodes[startIdx], this.nodes[anchorIdx]);
+          const dB = distMeters(this.nodes[anchorIdx], this.nodes[goalIdx]);
+          return { anchorIdx, approxDetour: (dA + dB) / directDist, dA, dB };
+        })
+        .filter((a) => a.dA > 70 && a.dB > 70 && a.approxDetour <= 1.75)
+        .sort((a, b) => a.approxDetour - b.approxDetour)
+        .slice(0, 6);
+
+      const scenicNames = ['Green Canopy Loop', 'Lakeside / Park Trail', 'Scenic Ridge Detour'];
+      let scenicCounter = 0;
+
+      for (const cand of eligible) {
+        if (results.length >= maxRoutes) break;
+        const leg1 = this.runAStar(startIdx, cand.anchorIdx, mode, stepFree, true);
+        const leg2 = this.runAStar(cand.anchorIdx, goalIdx, mode, stepFree, true);
+        if (!leg1 || !leg2) continue;
+
+        const leg1Set = new Set(leg1.nodeSeq.slice(0, -1));
+        let overlapCount = 0;
+        for (const nid of leg2.nodeSeq.slice(1)) {
+          if (leg1Set.has(nid)) overlapCount += 1;
+        }
+        if (overlapCount > 4) continue;
+
+        const combined = {
+          nodeSeq: [...leg1.nodeSeq, ...leg2.nodeSeq.slice(1)],
+          edgeSeq: [...leg1.edgeSeq, ...leg2.edgeSeq],
+        };
+        const candidateRoute = this.finalizeWalkOrDrive(
+          origin,
+          dest,
+          mode,
+          stepFree,
+          true,
+          combined,
+          trafficDate,
+          {
+            id: `${mode}-scenic-${results.length + 1}`,
+            variantLabel: scenicNames[scenicCounter % scenicNames.length],
+            isPrimary: false,
+          },
+        );
+        if (candidateRoute.totalDistanceM > directDist * maxDistRatio) continue;
+        const tooSimilar = results.some(
+          (r) => this.routeOverlapRatio(r.coordinates, candidateRoute.coordinates) > 0.80,
+        );
+        if (!tooSimilar) {
+          results.push(candidateRoute);
+          scenicCounter += 1;
+        }
+      }
+    }
+
+    // Standard middle-edge penalty alternatives (Bypass / Alternate Corridor)
+    let penaltySet = this.collectMidPathPenaltySet(primaryRaw.nodeSeq);
+    const altLabels =
+      mode === 'drive'
+        ? ['Bypass Road', 'Alt Corridor']
+        : useScenic
+          ? ['Quiet Green Alt', 'Shaded Detour']
+          : ['Alt Path', 'Secondary Route'];
+
+    for (let attempt = 0; attempt < 2 && results.length < maxRoutes; attempt += 1) {
+      const altRaw = this.computeWalkOrDriveRaw(
+        origin,
+        dest,
+        mode,
+        stepFree,
+        useScenic,
+        penaltySet,
+        trafficDate,
+      );
+      if (!altRaw) break;
+      const altRoute = this.finalizeWalkOrDrive(
+        origin,
+        dest,
+        mode,
+        stepFree,
+        useScenic,
+        altRaw,
+        trafficDate,
+        {
+          id: `${mode}-corridor-${results.length + 1}`,
+          variantLabel: altLabels[attempt % altLabels.length],
+          isPrimary: false,
+        },
+      );
+      if (altRoute.totalDistanceM <= results[0].totalDistanceM * maxDistRatio) {
+        const tooSimilar = results.some(
+          (r) => this.routeOverlapRatio(r.coordinates, altRoute.coordinates) > 0.82,
+        );
+        if (!tooSimilar) {
+          results.push(altRoute);
+        }
+      }
+      penaltySet = this.collectMidPathPenaltySet(altRaw.nodeSeq, penaltySet);
+    }
+
+    return results;
   }
 
   /**
@@ -1109,13 +1522,15 @@ export class CampusRouter {
     let stepFreeUsed = true;
     let scenicUsed = false;
     let greenWeightedSum = 0;
+    let totalTrafficDelayMin = 0;
+    let worstTrafficLevel: TrafficLevel | undefined;
+    const trafficRank: Record<TrafficLevel, number> = { free: 0, moderate: 1, heavy: 2, severe: 3 };
 
     for (let i = 0; i < chain.length - 1; i++) {
       const from = chain[i];
       const to = chain[i + 1];
       const isLastLeg = i === chain.length - 2;
 
-      // Skip zero-length duplicate consecutive waypoint cleanly while recording waypoint arrival
       if (from.id === to.id && from.kind === to.kind) {
         if (!isLastLeg) {
           steps.push({
@@ -1133,7 +1548,6 @@ export class CampusRouter {
       const leg = this.computeRoute(from, to, mode, options);
       if (!leg) return null;
 
-      // Append coordinates, avoiding exact duplicate vertex at leg join
       for (let c = 0; c < leg.coordinates.length; c++) {
         const pt = leg.coordinates[c];
         if (
@@ -1154,13 +1568,19 @@ export class CampusRouter {
       stepFreeUsed = stepFreeUsed && leg.stepFreeUsed;
       scenicUsed = scenicUsed || Boolean(leg.scenicUsed);
       greenWeightedSum += (leg.greenPathPct ?? 0) * leg.totalDistanceM;
+      totalTrafficDelayMin += leg.trafficDelayMin ?? 0;
+      if (
+        leg.trafficLevel &&
+        (!worstTrafficLevel || trafficRank[leg.trafficLevel] > trafficRank[worstTrafficLevel])
+      ) {
+        worstTrafficLevel = leg.trafficLevel;
+      }
 
       for (const code of leg.busRoutesUsed) {
         if (!busRoutesUsed.includes(code)) busRoutesUsed.push(code);
       }
 
       if (!isLastLeg) {
-        // Replace final "Arrive at ..." step with a clear numbered waypoint step
         const legSteps = leg.steps.slice();
         if (
           legSteps.length > 0 &&
@@ -1191,6 +1611,8 @@ export class CampusRouter {
       stepFreeUsed,
       scenicUsed,
       greenPathPct: totalDistanceM > 0 ? Math.round(greenWeightedSum / totalDistanceM) : undefined,
+      trafficDelayMin: mode === 'drive' ? totalTrafficDelayMin : undefined,
+      trafficLevel: mode === 'drive' ? worstTrafficLevel : undefined,
       coordinates,
       segments,
       totalDistanceM: Math.round(totalDistanceM),

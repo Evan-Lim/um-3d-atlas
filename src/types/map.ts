@@ -61,10 +61,15 @@ export interface BuildingProps {
   faculty_id: string;
   faculty_color: string;
   levels: number;
+  base_height?: number;
   height: number;
   category: string;
   is_canopy?: boolean;
   is_inferred_name?: boolean;
+  is_corridor?: boolean;
+  is_station?: boolean;
+  station_kind?: string;
+  station_line?: string;
   wheelchair: string;
   website: string;
   center: [number, number];
@@ -113,8 +118,10 @@ export interface SearchItem {
 export interface GraphData {
   // [lon, lat]
   nodes: [number, number][];
-  // [u, v, dist_m, kind(0=road,1=footway,2=shortcut,3=steps), flags(1=drivable,2=accessible), name]
-  edges: [number, number, number, number, number, string][];
+  // Optional deduplicated street-name lookup table
+  names?: string[];
+  // [u, v, dist_m, kind(0=road,1=footway,2=shortcut,3=steps), flags(1=drivable,2=accessible), name_or_index]
+  edges: [number, number, number, number, number, string | number][];
 }
 
 export interface TransitStop {
@@ -124,14 +131,27 @@ export interface TransitStop {
   walk_node: number;
 }
 
+export type TransitServiceKind = 'um-shuttle' | 'rapidkl-feeder' | 'rapidkl-rail';
+
+export interface TransitInterchange {
+  stopRef: string;
+  targetRouteId: string;
+  targetCode: string;
+  label: string;
+}
+
 export interface TransitRoute {
   id: string;
   code: string;
   name: string;
   operator: string;
+  service_kind?: TransitServiceKind;
   color: string;
   headway_min: number;
   hours: string;
+  fare?: string;
+  schedule_note?: string;
+  interchanges?: TransitInterchange[];
   stops: TransitStop[];
   leg_distances_m: number[];
 }
@@ -139,6 +159,33 @@ export interface TransitRoute {
 export interface TransitData {
   routes: TransitRoute[];
   geojson: GeoJSON.FeatureCollection;
+}
+
+export type LiveTelemetryMode = 'live-gps' | 'schedule-live' | 'schedule-eta';
+
+export interface LiveTransitVehicle {
+  id: string;
+  routeId: string;
+  routeCode: string;
+  routeColor: string;
+  serviceKind: TransitServiceKind;
+  vehicleLabel: string;
+  lng: number;
+  lat: number;
+  bearing: number;
+  speedKmh: number;
+  nextStopName: string;
+  etaMin: number;
+  directionLabel: string;
+  telemetryMode: LiveTelemetryMode;
+  updatedAtMs: number;
+}
+
+export interface UmShuttleServiceStatus {
+  operating: boolean;
+  reason: 'operating' | 'friday-break' | 'weekend' | 'after-hours';
+  label: string;
+  detail: string;
 }
 
 export interface RouteStep {
@@ -153,10 +200,15 @@ export interface RouteStep {
 }
 
 export interface ComputedRoute {
+  id?: string;
+  variantLabel?: string;
+  isPrimary?: boolean;
   mode: RouteMode;
   stepFreeUsed: boolean;
   scenicUsed?: boolean;
   greenPathPct?: number;
+  trafficDelayMin?: number;
+  trafficLevel?: 'free' | 'moderate' | 'heavy' | 'severe';
   coordinates: [number, number][];
   segments: {
     coordinates: [number, number][];
@@ -179,6 +231,7 @@ export interface MapLayerVisibility {
   boundary: boolean;
   faculties: boolean;
   roads: boolean;
+  traffic: boolean;
   pathways: boolean;
   joggingRoutes: boolean;
   busRoutes: boolean;
@@ -256,6 +309,18 @@ export interface WeatherForecastSlot {
   rainLevel: RainLevel;
 }
 
+export interface WeatherCorridorSample {
+  name: string;
+  lat: number;
+  lng: number;
+  tempC: number;
+  feelsLikeC: number;
+  rainChancePct: number;
+  precipitationMm: number;
+  cloudCoverPct: number;
+  greenCoolingC: number;
+}
+
 export interface CampusWeatherReport {
   source: 'live' | 'estimate';
   fetchedAt: number;
@@ -265,9 +330,13 @@ export interface CampusWeatherReport {
   conditionLabel: string;
   temperatureC: number;
   feelsLikeC: number;
+  dewPointC?: number;
   humidityPct: number;
   cloudCoverPct: number;
   windKmh: number;
+  windGustsKmh?: number;
+  windDirectionDeg?: number;
+  windDirectionLabel?: string;
   uvIndex: number;
   precipitationMm: number;
   heatLevel: HeatLevel;
@@ -279,6 +348,17 @@ export interface CampusWeatherReport {
   rainAdvice: string;
   routeAdvisory: string;
   hourlyOutlook: WeatherForecastSlot[];
+  corridorSamples?: WeatherCorridorSample[];
+}
+
+export interface MapProbeReading {
+  kind: 'topography' | 'weather' | 'air-quality';
+  coord: [number, number];
+  title: string;
+  primaryValue: string;
+  accentColor: string;
+  metrics: { label: string; value: string }[];
+  note: string;
 }
 
 export interface CustomRouteAnchor {

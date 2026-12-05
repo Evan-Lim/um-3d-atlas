@@ -1,24 +1,35 @@
 import type {
   AirQualityGridSample,
   AqiCategory,
+  AqiHourlyPoint,
   CampusAirQualityReport,
 } from '../types/community';
 import type { RasterOverlayBundle } from './terrainOverlays';
 
-// 5-point Universiti Malaya campus + perimeter grid for spatial AQI readings
-const UM_AQI_SAMPLE_POINTS: readonly { lat: number; lng: number; greenBias: number }[] = [
-  { lat: 3.1209, lng: 101.6538, greenBias: -2 }, // UM Center (Tasik Varsiti / Library)
-  { lat: 3.1310, lng: 101.6515, greenBias: -4 }, // North UM (Rimba Ilmu & KK10)
-  { lat: 3.1112, lng: 101.6528, greenBias: 3 },  // South UM (UMMC / Federal Highway edge)
-  { lat: 3.1225, lng: 101.6415, greenBias: 2 },  // West UM (PJ Gate / Jalan Universiti)
-  { lat: 3.1205, lng: 101.6635, greenBias: 2 },  // East UM (KL Gate / Pantai Dalam edge)
+// 9-point expanded corridor grid spanning UM → PJ / Phileo → Bangsar / Mid Valley → KL Sentral
+const UM_AQI_SAMPLE_POINTS: readonly {
+  name: string;
+  lat: number;
+  lng: number;
+  greenBias: number;
+}[] = [
+  { name: 'UM Central', lat: 3.1209, lng: 101.6538, greenBias: -2 },
+  { name: 'Rimba Ilmu', lat: 3.1312, lng: 101.6552, greenBias: -6 },
+  { name: 'UMMC / Fed. Hwy', lat: 3.1112, lng: 101.6528, greenBias: 6 },
+  { name: 'PJ Gate / Sec 17', lat: 3.1225, lng: 101.6402, greenBias: 3 },
+  { name: 'Phileo Damansara', lat: 3.1292, lng: 101.6429, greenBias: 4 },
+  { name: 'Bangsar South', lat: 3.1145, lng: 101.6655, greenBias: 5 },
+  { name: 'Mid Valley', lat: 3.1186, lng: 101.6745, greenBias: 6 },
+  { name: 'Damansara Hts', lat: 3.1445, lng: 101.6628, greenBias: -1 },
+  { name: 'KL Sentral', lat: 3.1342, lng: 101.6862, greenBias: 7 },
 ];
 
 export const OPEN_METEO_UM_AQI_URL =
   `https://air-quality-api.open-meteo.com/v1/air-quality` +
   `?latitude=${UM_AQI_SAMPLE_POINTS.map((p) => p.lat).join(',')}` +
   `&longitude=${UM_AQI_SAMPLE_POINTS.map((p) => p.lng).join(',')}` +
-  `&current=us_aqi,european_aqi,pm2_5,pm10,nitrogen_dioxide,ozone&timezone=Asia%2FKuala_Lumpur`;
+  `&current=us_aqi,european_aqi,pm2_5,pm10,nitrogen_dioxide,ozone,carbon_monoxide,sulphur_dioxide` +
+  `&hourly=us_aqi&forecast_days=2&timezone=Asia%2FKuala_Lumpur`;
 
 export function classifyUsAqi(usAqi: number): {
   category: AqiCategory;
@@ -30,7 +41,7 @@ export function classifyUsAqi(usAqi: number): {
     return {
       category: 'good',
       label: 'Good',
-      color: '#16a34a',
+      color: '#1e8e3e',
       advice: 'Clean campus air — ideal for walking, jogging, and cycling.',
     };
   }
@@ -39,23 +50,23 @@ export function classifyUsAqi(usAqi: number): {
       category: 'moderate',
       label: 'Moderate',
       color: '#ca8a04',
-      advice: 'Acceptable air quality; shaded green corridors around Tasik Varsiti feel freshest.',
+      advice: 'Acceptable air quality; shaded green corridors around Rimba Ilmu & Tasik Varsiti feel freshest.',
     };
   }
   if (usAqi <= 150) {
     return {
       category: 'sensitive',
       label: 'Sensitive',
-      color: '#ea580c',
-      advice: 'Sensitive groups should ease prolonged outdoor exertion near arterial roads.',
+      color: '#e37400',
+      advice: 'Sensitive groups should ease prolonged outdoor exertion near Federal Highway & arterial roads.',
     };
   }
   if (usAqi <= 200) {
     return {
       category: 'unhealthy',
       label: 'Unhealthy',
-      color: '#dc2626',
-      advice: 'Hazy air — prefer covered walkways or campus shuttle buses over long jogs.',
+      color: '#d93025',
+      advice: 'Hazy air — prefer covered walkways or UM shuttles over long jogs.',
     };
   }
   if (usAqi <= 300) {
@@ -77,6 +88,14 @@ export function classifyUsAqi(usAqi: number): {
 export function buildFallbackAirQualityReport(nowMs = Date.now()): CampusAirQualityReport {
   const baseAqi = 54;
   const cls = classifyUsAqi(baseAqi);
+  const hourlyAqi: AqiHourlyPoint[] = [
+    { hourLabel: 'Now', usAqi: baseAqi },
+    { hourLabel: '+1h', usAqi: baseAqi - 2 },
+    { hourLabel: '+2h', usAqi: baseAqi - 4 },
+    { hourLabel: '+3h', usAqi: baseAqi - 5 },
+    { hourLabel: '+4h', usAqi: baseAqi - 6 },
+    { hourLabel: '+5h', usAqi: baseAqi - 4 },
+  ];
   return {
     source: 'estimate',
     fetchedAt: nowMs,
@@ -86,8 +105,14 @@ export function buildFallbackAirQualityReport(nowMs = Date.now()): CampusAirQual
     pm10: 22.4,
     no2: 18.2,
     ozone: 58.0,
+    co: 320,
+    so2: 5.4,
+    trendLabel: 'Improving',
+    trendDelta: -4,
+    hourlyAqi,
     ...cls,
     gridSamples: UM_AQI_SAMPLE_POINTS.map((pt) => ({
+      name: pt.name,
       lat: pt.lat,
       lng: pt.lng,
       usAqi: Math.max(18, baseAqi + pt.greenBias),
@@ -99,12 +124,19 @@ export function buildFallbackAirQualityReport(nowMs = Date.now()): CampusAirQual
 
 interface OpenMeteoAqiResponseItem {
   current?: {
+    time?: string;
     us_aqi?: number;
     european_aqi?: number;
     pm2_5?: number;
     pm10?: number;
     nitrogen_dioxide?: number;
     ozone?: number;
+    carbon_monoxide?: number;
+    sulphur_dioxide?: number;
+  };
+  hourly?: {
+    time?: string[];
+    us_aqi?: (number | null)[];
   };
 }
 
@@ -118,7 +150,8 @@ export async function fetchCampusAirQuality(
       | OpenMeteoAqiResponseItem
       | OpenMeteoAqiResponseItem[];
     const list = Array.isArray(payload) ? payload : [payload];
-    const center = list[0]?.current;
+    const primary = list[0];
+    const center = primary?.current;
     if (!center || !Number.isFinite(center.us_aqi)) {
       return buildFallbackAirQualityReport();
     }
@@ -129,14 +162,44 @@ export async function fetchCampusAirQuality(
     const pm10 = Number(Number(center.pm10 ?? 20).toFixed(1));
     const no2 = Number(Number(center.nitrogen_dioxide ?? 16).toFixed(1));
     const ozone = Number(Number(center.ozone ?? 52).toFixed(1));
+    const co = Number(Math.round(Number(center.carbon_monoxide ?? 290)));
+    const so2 = Number(Number(center.sulphur_dioxide ?? 5).toFixed(1));
     const cls = classifyUsAqi(usAqi);
+
+    // Extract next-6-hour AQI forecast trend from hourly array
+    const times = primary?.hourly?.time ?? [];
+    const hVals = primary?.hourly?.us_aqi ?? [];
+    let startIdx = 0;
+    if (center.time && times.length > 0) {
+      const prefix = center.time.slice(0, 13);
+      const found = times.findIndex((t) => t.startsWith(prefix));
+      if (found >= 0) startIdx = found;
+    }
+
+    const hourlyAqi: AqiHourlyPoint[] = [];
+    for (let offset = 0; offset < 6; offset += 1) {
+      const idx = startIdx + offset;
+      if (idx >= times.length) break;
+      const rawVal = hVals[idx];
+      const val = typeof rawVal === 'number' && Number.isFinite(rawVal) ? Math.round(rawVal) : usAqi;
+      const hh = times[idx]?.slice(11, 16) ?? `+${offset}h`;
+      hourlyAqi.push({
+        hourLabel: offset === 0 ? 'Now' : hh,
+        usAqi: val,
+      });
+    }
+
+    const futureAqi = hourlyAqi.length >= 4 ? hourlyAqi[hourlyAqi.length - 1].usAqi : usAqi;
+    const trendDelta = Math.round(futureAqi - usAqi);
+    const trendLabel: 'Improving' | 'Steady' | 'Rising' =
+      trendDelta <= -5 ? 'Improving' : trendDelta >= 5 ? 'Rising' : 'Steady';
 
     const gridSamples: AirQualityGridSample[] = UM_AQI_SAMPLE_POINTS.map((pt, idx) => {
       const cur = list[idx]?.current ?? center;
       const rawAqi = Number(cur.us_aqi ?? usAqi);
-      // Apply subtle green-canopy vs perimeter road micro-variation on top of real Open-Meteo readings
       const adjustedAqi = Math.max(8, Math.round(rawAqi + pt.greenBias));
       return {
+        name: pt.name,
         lat: pt.lat,
         lng: pt.lng,
         usAqi: adjustedAqi,
@@ -154,6 +217,11 @@ export async function fetchCampusAirQuality(
       pm10,
       no2,
       ozone,
+      co,
+      so2,
+      trendLabel,
+      trendDelta,
+      hourlyAqi,
       ...cls,
       gridSamples,
     };
@@ -164,12 +232,12 @@ export async function fetchCampusAirQuality(
 
 function aqiToRgb(aqi: number): [number, number, number] {
   const stops: readonly [number, number, number, number][] = [
-    [0, 34, 197, 94],    // Good emerald
+    [0, 30, 142, 62],    // Good emerald
     [50, 74, 222, 128],  // Upper Good green
-    [75, 234, 179, 8],   // Moderate amber-yellow
+    [78, 234, 179, 8],   // Moderate amber-yellow
     [115, 249, 115, 22], // Sensitive orange
-    [165, 239, 68, 68],  // Unhealthy red
-    [240, 168, 85, 247], // Very unhealthy violet
+    [165, 217, 48, 37],  // Unhealthy red
+    [240, 147, 51, 234], // Very unhealthy violet
   ];
   const clamped = Math.max(0, Math.min(240, aqi));
   for (let i = 1; i < stops.length; i += 1) {
@@ -184,12 +252,100 @@ function aqiToRgb(aqi: number): [number, number, number] {
       ];
     }
   }
-  return [168, 85, 247];
+  return [147, 51, 234];
 }
 
 /**
- * Generates an inverse-distance-weighted spatial AQI heatmap overlay across UM
- * so users can visually compare Rimba Ilmu / Tasik Varsiti air against perimeter corridors.
+ * Samples interpolated US AQI, PM2.5, and PM10 at any coordinate across the corridor.
+ */
+export function sampleAirQualityAtCoord(
+  coord: [number, number],
+  report: CampusAirQualityReport,
+): {
+  usAqi: number;
+  pm25: number;
+  pm10: number;
+  label: string;
+  color: string;
+  advice: string;
+  nearestStation: string;
+} {
+  const [lng, lat] = coord;
+  const samples = report.gridSamples;
+  if (samples.length === 0) {
+    return {
+      usAqi: report.usAqi,
+      pm25: report.pm25,
+      pm10: report.pm10,
+      label: report.label,
+      color: report.color,
+      advice: report.advice,
+      nearestStation: 'UM Central',
+    };
+  }
+
+  let wSum = 0;
+  let aqiSum = 0;
+  let pm25Sum = 0;
+  let pm10Sum = 0;
+  let nearestName = samples[0].name ?? 'UM Central';
+  let bestD2 = Infinity;
+
+  for (const s of samples) {
+    const d2 = (lat - s.lat) ** 2 + (lng - s.lng) ** 2;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      nearestName = s.name ?? nearestName;
+    }
+    const w = 1 / (d2 + 1.8e-5);
+    wSum += w;
+    aqiSum += s.usAqi * w;
+    pm25Sum += s.pm25 * w;
+    pm10Sum += s.pm10 * w;
+  }
+
+  const localAqi = Math.round(aqiSum / wSum);
+  const cls = classifyUsAqi(localAqi);
+  return {
+    usAqi: localAqi,
+    pm25: Number((pm25Sum / wSum).toFixed(1)),
+    pm10: Number((pm10Sum / wSum).toFixed(1)),
+    label: cls.label,
+    color: cls.color,
+    advice: cls.advice,
+    nearestStation: nearestName,
+  };
+}
+
+/**
+ * Builds GeoJSON point features for floating corridor AQI station badges when the AQI map is active.
+ */
+export function buildAirQualityStationsGeoJson(
+  report: CampusAirQualityReport,
+): GeoJSON.FeatureCollection {
+  return {
+    type: 'FeatureCollection',
+    features: report.gridSamples.map((s, idx) => {
+      const cls = classifyUsAqi(s.usAqi);
+      return {
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [s.lng, s.lat] },
+        properties: {
+          id: `aqi-pt-${idx}`,
+          name: s.name ?? `Zone ${idx + 1}`,
+          usAqi: s.usAqi,
+          pm25: s.pm25,
+          color: cls.color,
+          badgeText: `${s.usAqi} · ${s.name ?? 'UM'}`,
+        },
+      };
+    }),
+  };
+}
+
+/**
+ * Generates an inverse-distance-weighted spatial AQI heatmap overlay across the
+ * full UM → Bangsar → Mid Valley → KL Sentral corridor.
  */
 export function buildAirQualityOverlay(
   report: CampusAirQualityReport,
@@ -198,8 +354,8 @@ export function buildAirQualityOverlay(
 ): RasterOverlayBundle | null {
   if (typeof document === 'undefined' || report.gridSamples.length === 0) return null;
 
-  const width = 220;
-  const height = 200;
+  const width = 260;
+  const height = 220;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -219,7 +375,7 @@ export function buildAirQualityOverlay(
       let aqiSum = 0;
       for (let i = 0; i < samples.length; i += 1) {
         const s = samples[i];
-        const d2 = (lat - s.lat) ** 2 + (lng - s.lng) ** 2 + 1.4e-5;
+        const d2 = (lat - s.lat) ** 2 + (lng - s.lng) ** 2 + 2.2e-5;
         const w = 1 / d2;
         wSum += w;
         aqiSum += s.usAqi * w;
@@ -231,7 +387,7 @@ export function buildAirQualityOverlay(
       data[idx] = r;
       data[idx + 1] = g;
       data[idx + 2] = b;
-      data[idx + 3] = darkMode ? 96 : 104;
+      data[idx + 3] = darkMode ? 96 : 102;
     }
   }
 

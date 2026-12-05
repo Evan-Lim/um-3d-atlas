@@ -32,6 +32,8 @@ interface DirectionsPanelProps {
   stepFree: boolean;
   scenicRoute: boolean;
   route: ComputedRoute | null;
+  alternativeRoutes?: ComputedRoute[];
+  selectedRouteIndex?: number;
   routeName: string;
   elevationProfile: RouteElevationProfile | null;
   weather: CampusWeatherReport | null;
@@ -44,6 +46,7 @@ interface DirectionsPanelProps {
   onSetOrigin: (item: SearchItem | null) => void;
   onSetDestination: (item: SearchItem | null) => void;
   onChangeRouteName: (name: string) => void;
+  onSelectRouteIndex?: (index: number) => void;
   onAddStop: () => void;
   onUpdateStop: (stopId: string, item: SearchItem | null) => void;
   onRemoveStop: (stopId: string) => void;
@@ -226,6 +229,8 @@ export function DirectionsPanel({
   stepFree,
   scenicRoute,
   route,
+  alternativeRoutes = [],
+  selectedRouteIndex = 0,
   routeName,
   elevationProfile,
   weather,
@@ -238,6 +243,7 @@ export function DirectionsPanel({
   onSetOrigin,
   onSetDestination,
   onChangeRouteName,
+  onSelectRouteIndex,
   onAddStop,
   onUpdateStop,
   onRemoveStop,
@@ -685,6 +691,16 @@ export function DirectionsPanel({
                       +{elevationProfile.totalGainM}m / −{elevationProfile.totalDropM}m
                     </span>
                   )}
+                  {route.mode === 'drive' && route.trafficLevel && (
+                    <span
+                      className={`route-traffic-tag is-${route.trafficLevel}`}
+                      title="KL corridor driving traffic estimate"
+                    >
+                      {route.trafficDelayMin && route.trafficDelayMin > 0
+                        ? `+${route.trafficDelayMin}m ${route.trafficLevel} traffic`
+                        : `${route.trafficLevel} flow`}
+                    </span>
+                  )}
                 </div>
                 <div className="m3-meta-line" style={{ marginTop: 5, color: 'var(--on-primary-container)' }}>
                   {route.waypoints && route.waypoints.length > 0 && (
@@ -814,6 +830,44 @@ export function DirectionsPanel({
                 </div>
               )}
             </div>
+
+            {alternativeRoutes.length > 1 && (
+              <div className="route-alt-strip" role="listbox" aria-label="Alternative routes">
+                {alternativeRoutes.map((alt, idx) => {
+                  const isSelected = idx === selectedRouteIndex;
+                  const metaText =
+                    alt.mode === 'drive' && alt.trafficDelayMin && alt.trafficDelayMin > 0
+                      ? `+${alt.trafficDelayMin}m delay`
+                      : alt.scenicUsed && typeof alt.greenPathPct === 'number' && alt.greenPathPct > 0
+                        ? `${alt.greenPathPct}% green`
+                        : alt.busRoutesUsed.length > 0
+                          ? alt.busRoutesUsed.join('→')
+                          : formatDistance(alt.totalDistanceM);
+                  return (
+                    <button
+                      key={alt.id || `${alt.mode}-${idx}`}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`route-alt-card${isSelected ? ' is-selected' : ''}${
+                        alt.scenicUsed ? ' is-scenic' : ''
+                      }`}
+                      onClick={() => onSelectRouteIndex?.(idx)}
+                    >
+                      <span className="route-alt-card__label">
+                        {alt.variantLabel || (idx === 0 ? 'Recommended' : `Option ${idx + 1}`)}
+                      </span>
+                      <span className="route-alt-card__main m3-mono">
+                        {Math.max(1, Math.round(alt.estimatedMinutes))} min
+                      </span>
+                      <span className="route-alt-card__meta">
+                        {formatDistance(alt.totalDistanceM)} · {metaText}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {route.mode === 'walk' && walkMetrics.stepsEstimate > 0 && (
               <div className="walk-metrics-strip">

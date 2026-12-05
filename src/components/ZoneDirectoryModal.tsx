@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from './Icon';
 import { zoneKindLabel } from '../theme';
-import type { FacultyProps } from '../types/map';
+import { sampleElevation } from '../utils/elevationUtils';
+import type { ElevationGridData, FacultyProps } from '../types/map';
 
 interface ZoneDirectoryModalProps {
   open: boolean;
   zones: FacultyProps[];
   activeZoneId?: string;
+  elevationGrid?: ElevationGridData | null;
   onSelectZone: (zone: FacultyProps) => void;
+  onPreviewZone?: (zone: FacultyProps) => void;
+  onNavigateZone?: (zone: FacultyProps) => void;
   onClose: () => void;
 }
 
@@ -16,20 +20,46 @@ type CategoryTab = 'all' | 'faculty' | 'college' | 'institute' | 'central';
 const TABS: { id: CategoryTab; label: string }[] = [
   { id: 'all', label: 'All' },
   { id: 'faculty', label: 'Faculties' },
-  { id: 'college', label: 'KK' },
+  { id: 'college', label: 'Colleges' },
   { id: 'institute', label: 'Institutes' },
   { id: 'central', label: 'Landmarks' },
 ];
+
+function zoneVisualGradient(kind: FacultyProps['zone_kind'], accent?: string): string {
+  if (kind === 'medical') {
+    return 'linear-gradient(135deg, #b91c1c 0%, #dc2626 52%, #f97316 100%)';
+  }
+  if (kind === 'college') {
+    return 'linear-gradient(135deg, #0f766e 0%, #0284c7 55%, #1a73e8 100%)';
+  }
+  if (kind === 'landmark') {
+    return 'linear-gradient(135deg, #1d4ed8 0%, #1a73e8 50%, #0ea5e9 100%)';
+  }
+  if (kind === 'institute') {
+    return 'linear-gradient(135deg, #4338ca 0%, #6d28d9 55%, #0284c7 100%)';
+  }
+  const base = accent || '#1a73e8';
+  return `linear-gradient(135deg, ${base} 0%, #1a73e8 60%, #0f766e 100%)`;
+}
 
 export function ZoneDirectoryModal({
   open,
   zones,
   activeZoneId,
+  elevationGrid = null,
   onSelectZone,
+  onPreviewZone,
+  onNavigateZone,
   onClose,
 }: ZoneDirectoryModalProps) {
   const [activeTab, setActiveTab] = useState<CategoryTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [previewZoneId, setPreviewZoneId] = useState<string | null>(activeZoneId ?? null);
+  const [sheetExpanded, setSheetExpanded] = useState(false);
+
+  useEffect(() => {
+    if (activeZoneId) setPreviewZoneId(activeZoneId);
+  }, [activeZoneId]);
 
   useEffect(() => {
     if (!open) return;
@@ -44,7 +74,13 @@ export function ZoneDirectoryModal({
     return zones.filter((z) => {
       if (activeTab === 'faculty' && z.zone_kind !== 'faculty') return false;
       if (activeTab === 'college' && z.zone_kind !== 'college') return false;
-      if (activeTab === 'institute' && z.zone_kind !== 'institute' && z.zone_kind !== 'medical') return false;
+      if (
+        activeTab === 'institute' &&
+        z.zone_kind !== 'institute' &&
+        z.zone_kind !== 'medical'
+      ) {
+        return false;
+      }
       if (activeTab === 'central' && z.zone_kind !== 'landmark') return false;
 
       if (!searchQuery.trim()) return true;
@@ -55,6 +91,7 @@ export function ZoneDirectoryModal({
         z.name_ms.toLowerCase().includes(q) ||
         z.category.toLowerCase().includes(q) ||
         (z.short_label && z.short_label.toLowerCase().includes(q)) ||
+        (z.description && z.description.toLowerCase().includes(q)) ||
         (z.history && z.history.toLowerCase().includes(q))
       );
     });
@@ -65,130 +102,256 @@ export function ZoneDirectoryModal({
       all: zones.length,
       faculty: zones.filter((z) => z.zone_kind === 'faculty').length,
       college: zones.filter((z) => z.zone_kind === 'college').length,
-      institute: zones.filter((z) => z.zone_kind === 'institute' || z.zone_kind === 'medical').length,
+      institute: zones.filter(
+        (z) => z.zone_kind === 'institute' || z.zone_kind === 'medical',
+      ).length,
       central: zones.filter((z) => z.zone_kind === 'landmark').length,
     }),
     [zones],
   );
 
+  const featuredZone = useMemo(() => {
+    if (previewZoneId) {
+      const found = filteredZones.find((z) => z.id === previewZoneId);
+      if (found) return found;
+    }
+    return filteredZones[0] ?? null;
+  }, [filteredZones, previewZoneId]);
+
   if (!open) return null;
 
-  return (
-    <div className="directory-scrim" onClick={onClose} role="presentation">
-      <div
-        className="directory"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Campus directory"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="directory__head">
-          <div className="directory__head-text">
-            <p className="m3-title">Campus directory</p>
-            <p className="m3-caption">Faculties, residential colleges, institutes and landmarks</p>
-          </div>
-          <div className="directory__search">
-            <Icon name="search" size={17} />
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter zones"
-              aria-label="Filter zones"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="m3-icon-btn m3-icon-btn--sm"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear filter"
-              >
-                <Icon name="close" size={14} />
-              </button>
-            )}
-          </div>
-          <button
-            type="button"
-            className="m3-icon-btn directory__close"
-            onClick={onClose}
-            aria-label="Close directory"
-          >
-            <Icon name="close" size={18} />
-          </button>
-        </div>
+  const featuredElev =
+    featuredZone && elevationGrid
+      ? sampleElevation(featuredZone.center, elevationGrid)
+      : null;
 
-        <div className="directory__tabs" role="tablist">
-          {TABS.map((tab) => (
+  return (
+    <aside
+      className={`atlas-drawer atlas-drawer--explore m3-panel${sheetExpanded ? ' is-sheet-expanded' : ''}`}
+      role="dialog"
+      aria-label="Explore UM Campus Zones"
+    >
+      <button
+        type="button"
+        className="atlas-drawer__drag-bar"
+        onClick={() => setSheetExpanded((v) => !v)}
+        aria-label={sheetExpanded ? 'Collapse explore drawer' : 'Expand explore drawer'}
+      >
+        <span className="atlas-drawer__drag-pill" />
+      </button>
+
+      <div className="atlas-drawer__head">
+        <div style={{ minWidth: 0 }}>
+          <h2 className="atlas-drawer__title">Explore Campus</h2>
+          <p className="atlas-drawer__sub">
+            {zones.length} faculties, colleges, medical hubs & landmarks
+          </p>
+        </div>
+        <button
+          type="button"
+          className="m3-icon-btn m3-icon-btn--sm"
+          onClick={onClose}
+          aria-label="Close explore drawer"
+        >
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+
+      <div className="atlas-drawer__tabs" role="tablist" aria-label="Campus zone categories">
+        {TABS.map((tab) => {
+          const selected = activeTab === tab.id;
+          return (
             <button
               key={tab.id}
               type="button"
               role="tab"
-              aria-selected={activeTab === tab.id}
-              className={`m3-chip${activeTab === tab.id ? ' is-selected' : ''}`}
+              aria-selected={selected}
+              className={`atlas-tab${selected ? ' is-active' : ''}`}
               onClick={() => setActiveTab(tab.id)}
             >
-              {tab.label}
-              <span style={{ opacity: 0.6, fontSize: 11 }}>{counts[tab.id]}</span>
+              <span>{tab.label}</span>
+              <span className="atlas-tab__count m3-mono">{counts[tab.id]}</span>
             </button>
-          ))}
-        </div>
+          );
+        })}
+      </div>
 
-        <div className="directory__meta">
+      <div className="atlas-drawer__search-row">
+        <Icon name="search" size={15} />
+        <input
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search faculties, KK1–KK13, DTC, UMSC..."
+          aria-label="Search campus zones"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            className="m3-icon-btn m3-icon-btn--sm"
+            onClick={() => setSearchQuery('')}
+            aria-label="Clear zone search"
+          >
+            <Icon name="close" size={13} />
+          </button>
+        )}
+      </div>
+
+      <div className="atlas-drawer__body m3-scroll">
+        {featuredZone && (
+          <div className="explore-hero-card">
+            <div
+              className="explore-hero-card__visual"
+              style={{ background: zoneVisualGradient(featuredZone.zone_kind, featuredZone.accent) }}
+            >
+              <svg
+                className="explore-hero-card__pattern"
+                viewBox="0 0 320 96"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M0 78 Q 80 44, 160 64 T 320 48 L 320 96 L 0 96 Z"
+                  fill="rgba(255,255,255,0.12)"
+                />
+                <path
+                  d="M0 86 Q 100 62, 200 76 T 320 62 L 320 96 L 0 96 Z"
+                  fill="rgba(255,255,255,0.09)"
+                />
+              </svg>
+              <div className="explore-hero-card__top">
+                <span className="explore-hero-card__code m3-mono">{featuredZone.code}</span>
+                <span className="explore-hero-card__kind">
+                  {zoneKindLabel(featuredZone.zone_kind)}
+                  {featuredElev !== null ? ` · ${Math.round(featuredElev)}m ASL` : ''}
+                </span>
+              </div>
+              <div className="explore-hero-card__title">{featuredZone.name}</div>
+              {featuredZone.name_ms && featuredZone.name_ms !== featuredZone.name && (
+                <div className="explore-hero-card__ms">{featuredZone.name_ms}</div>
+              )}
+            </div>
+
+            <div className="explore-hero-card__body">
+              <p className="explore-hero-card__desc">
+                {featuredZone.description || featuredZone.history}
+              </p>
+              <div className="explore-hero-card__meta">
+                {featuredZone.established && <span>Est. {featuredZone.established}</span>}
+                {featuredZone.facilities && featuredZone.facilities.length > 0 && (
+                  <>
+                    {featuredZone.established && <span aria-hidden="true">·</span>}
+                    <span>{featuredZone.facilities.slice(0, 2).join(', ')}</span>
+                  </>
+                )}
+              </div>
+              <div className="explore-hero-card__actions">
+                <button
+                  type="button"
+                  className="m3-btn m3-btn--filled m3-btn--sm"
+                  onClick={() => onSelectZone(featuredZone)}
+                >
+                  <Icon name="building" size={14} />
+                  <span>Inspect 3D</span>
+                </button>
+                {onNavigateZone && (
+                  <button
+                    type="button"
+                    className="m3-btn m3-btn--tonal m3-btn--sm"
+                    onClick={() => onNavigateZone(featuredZone)}
+                  >
+                    <Icon name="directions" size={14} />
+                    <span>Directions</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="transit-section-label" style={{ padding: '8px 14px 4px' }}>
           <span>
             {filteredZones.length} {filteredZones.length === 1 ? 'zone' : 'zones'}
           </span>
-          <span>Select a zone to highlight its buildings</span>
+          <span>Tap to fly on 3D map</span>
         </div>
 
-        <div className="directory__grid m3-scroll">
+        <div className="explore-zone-list" role="listbox" aria-label="Campus zones">
           {filteredZones.map((z) => {
-            const isActive = activeZoneId === z.id;
+            const isSelected = featuredZone?.id === z.id;
+            const zElev = elevationGrid ? sampleElevation(z.center, elevationGrid) : null;
             return (
-              <button
+              <div
                 key={z.id}
-                type="button"
-                className={`zone-card${isActive ? ' is-active' : ''}`}
-                onClick={() => onSelectZone(z)}
+                className={`explore-zone-row${isSelected ? ' is-active' : ''}`}
+                onClick={() => {
+                  setPreviewZoneId(z.id);
+                  if (onPreviewZone) {
+                    onPreviewZone(z);
+                  } else {
+                    onSelectZone(z);
+                  }
+                }}
+                role="option"
+                aria-selected={isSelected}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setPreviewZoneId(z.id);
+                    onPreviewZone?.(z);
+                  }
+                }}
               >
-                <span className="zone-card__top">
-                  <span
-                    className="zone-card__code"
-                    style={{ background: z.color, color: z.accent ?? 'var(--on-primary-container)' }}
-                  >
-                    {z.code}
-                  </span>
-                  <span className="zone-card__kind">{zoneKindLabel(z.zone_kind)}</span>
+                <span
+                  className="explore-zone-row__code m3-mono"
+                  style={{
+                    background: z.color,
+                    color: z.accent ?? 'var(--on-primary-container)',
+                  }}
+                >
+                  {z.code}
                 </span>
-                <span>
-                  <span className="zone-card__name" style={{ display: 'block' }}>
-                    {z.name}
-                  </span>
-                  {z.name_ms && z.name_ms !== z.name && (
-                    <span className="zone-card__name-ms" style={{ display: 'block' }}>
-                      {z.name_ms}
-                    </span>
-                  )}
-                </span>
-                <span className="zone-card__foot">
-                  <span>
-                    {z.established ? `Est. ${z.established}` : z.category}
-                    {z.departments && z.departments.length > 0
-                      ? ` · ${z.departments.length} departments`
-                      : ''}
-                  </span>
-                  <span className="zone-card__open">
-                    Open <Icon name="chevronRight" size={12} />
-                  </span>
-                </span>
-              </button>
+
+                <div className="explore-zone-row__main">
+                  <div className="explore-zone-row__name">{z.name}</div>
+                  <div className="explore-zone-row__meta">
+                    <span>{zoneKindLabel(z.zone_kind)}</span>
+                    {z.established && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>Est. {z.established}</span>
+                      </>
+                    )}
+                    {zElev !== null && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="m3-mono">{Math.round(zElev)}m</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="explore-zone-row__inspect"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectZone(z);
+                  }}
+                  title={`Open full 3D details for ${z.name}`}
+                  aria-label={`Open full 3D details for ${z.name}`}
+                >
+                  <Icon name="chevronRight" size={15} />
+                </button>
+              </div>
             );
           })}
+
           {filteredZones.length === 0 && (
-            <div className="search-empty" style={{ gridColumn: '1 / -1' }}>
-              No zones match this filter.
-            </div>
+            <div className="search-empty">No campus zones match “{searchQuery}”.</div>
           )}
         </div>
       </div>
-    </div>
+    </aside>
   );
 }

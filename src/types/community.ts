@@ -182,11 +182,21 @@ export interface ParsedGoogleMapsPlace {
 export type EnvironmentalOverlayMode =
   | 'none'
   | 'satellite'
+  | 'weather'
   | 'elevation'
   | 'topography'
   | 'air-quality';
 
+export type WeatherMapSubMode = 'rain-clouds' | 'heat-shade';
+
 export type MapViewType = EnvironmentalOverlayMode;
+
+export const ATLAS_CORRIDOR_BOUNDS = {
+  minLat: 3.094,
+  maxLat: 3.157,
+  minLng: 101.618,
+  maxLng: 101.698,
+} as const;
 
 export type AqiCategory =
   | 'good'
@@ -202,6 +212,12 @@ export interface AirQualityGridSample {
   usAqi: number;
   pm25: number;
   pm10: number;
+  name?: string;
+}
+
+export interface AqiHourlyPoint {
+  hourLabel: string;
+  usAqi: number;
 }
 
 export interface CampusAirQualityReport {
@@ -213,6 +229,11 @@ export interface CampusAirQualityReport {
   pm10: number;
   no2: number;
   ozone: number;
+  co?: number;
+  so2?: number;
+  trendLabel?: 'Improving' | 'Steady' | 'Rising';
+  trendDelta?: number;
+  hourlyAqi?: AqiHourlyPoint[];
   category: AqiCategory;
   label: string;
   color: string;
