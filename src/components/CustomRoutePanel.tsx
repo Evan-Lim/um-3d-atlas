@@ -369,6 +369,72 @@ export function CustomRoutePanel({
             </div>
           </div>
         )}
+        {route && route.steps.length > 0 && (
+          <div className="section" style={{ gap: 4 }}>
+            <div className="section__title">
+              <span>Turns to take</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                <span className="m3-mono" style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>
+                  {route.steps.length} step{route.steps.length === 1 ? '' : 's'}
+                </span>
+                <button
+                  type="button"
+                  className="route-start-gate-btn"
+                  onClick={onOpenShareModal}
+                  title="Export custom route PNG & turns"
+                >
+                  Export PNG / turns
+                </button>
+              </span>
+            </div>
+            <div className="draw-points-list">
+              {route.steps.map((st, idx) => (
+                <button
+                  key={`${idx}-${st.instruction}`}
+                  type="button"
+                  className="draw-point-row__main"
+                  onClick={() => onFocusCoord(st.coord)}
+                  style={{
+                    padding: '7px 9px',
+                    borderRadius: 10,
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--surface-low)',
+                    textAlign: 'left',
+                    width: '100%',
+                  }}
+                >
+                  <span
+                    className="m3-mono"
+                    style={{
+                      width: 20,
+                      height: 20,
+                      borderRadius: 6,
+                      background: 'var(--surface-container-high)',
+                      color: 'var(--on-surface-variant)',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {idx + 1}
+                  </span>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span className="draw-point-row__title" style={{ whiteSpace: 'normal' }}>
+                      {st.instruction}
+                    </span>
+                    <span className="draw-point-row__coords m3-mono">
+                      {st.distanceM > 0 ? `${formatDistance(st.distanceM)} · ` : ''}
+                      {st.detail}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </aside>
   );

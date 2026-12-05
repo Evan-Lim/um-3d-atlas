@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import {
+  buildExportableTurns,
   copyCanvasPng,
   downloadCanvasPng,
+  downloadTurnsTextFile,
+  formatRouteTurnsText,
   renderRouteCardToCanvas,
 } from '../utils/routeImageExport';
 import { slugifyRouteFilename } from '../utils/routeTools';
@@ -17,25 +20,41 @@ import type {
 interface ShareRouteModalProps {
   open: boolean;
   route: ComputedRoute | null;
+  routeSource: 'directions' | 'custom';
   elevationProfile: RouteElevationProfile | null;
   waypoints: RouteWaypoint[];
   routeName: string;
   shareUrl: string;
   darkMode: boolean;
+  roadFeatures?: GeoJSON.FeatureCollection | null;
   getMapCanvas: () => HTMLCanvasElement | null;
   onChangeRouteName: (name: string) => void;
   onNotify: (msg: string) => void;
   onClose: () => void;
 }
 
+function formatMetaDist(meters: number): string {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${Math.round(meters)} m`;
+}
+
+function formatModeLabel(mode: ComputedRoute['mode']): string {
+  if (mode === 'bike') return 'Cycling';
+  if (mode === 'bus') return 'Transit & Walk';
+  if (mode === 'drive') return 'Driving';
+  return 'Walking';
+}
+
 export function ShareRouteModal({
   open,
   route,
+  routeSource,
   elevationProfile,
   waypoints,
   routeName,
   shareUrl,
   darkMode,
+  roadFeatures = null,
   getMapCanvas,
   onChangeRouteName,
   onNotify,
@@ -43,12 +62,17 @@ export function ShareRouteModal({
 }: ShareRouteModalProps) {
   const [exportStyle, setExportStyle] = useState<RouteExportStyle>('whole-map');
   const [routeOnlyBg, setRouteOnlyBg] = useState<RouteOnlyBg>('transparent');
+  const [showRoadGrid, setShowRoadGrid] = useState(true);
+  const [includeTurns, setIncludeTurns] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedPng, setCopiedPng] = useState(false);
+  const [copiedTurns, setCopiedTurns] = useState(false);
   const [busy, setBusy] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  useEffect(() => {
+  const turns = useMemo(() => buildExportableTurns(route), [route]);
+
+  const drawPreview = useCallback(() => {
     if (!open || !route || !canvasRef.current) return;
     renderRouteCardToCanvas(canvasRef.current, {
       route,
@@ -57,10 +81,33 @@ export function ShareRouteModal({
       exportStyle,
       routeOnlyBg,
       darkMode,
+      showRoadGrid,
+      includeTurns,
+      roadFeatures,
       mapCanvas: exportStyle === 'whole-map' ? getMapCanvas() : null,
       waypoints,
     });
-  }, [open, route, elevationProfile, routeName, exportStyle, routeOnlyBg, darkMode, waypoints, getMapCanvas]);
+  }, [
+    open,
+    route,
+    elevationProfile,
+    routeName,
+    exportStyle,
+    routeOnlyBg,
+    darkMode,
+    showRoadGrid,
+    includeTurns,
+    roadFeatures,
+    waypoints,
+    getMapCanvas,
+  ]);
+
+  useEffect(() => {
+    if (!open || !route) return;
+    drawPreview();
+    const raf = window.requestAnimationFrame(() => drawPreview());
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, route, drawPreview]);
 
   useEffect(() => {
     if (!open) return;
@@ -73,9 +120,13 @@ export function ShareRouteModal({
 
   if (!open || !route) return null;
 
+  const baseName = routeName.trim() || `${route.originLabel}-to-${route.destLabel}`;
+
   const handleCopyLink = async () => {
     try {
-      window.history.replaceState(null, '', shareUrl);
+      if (shareUrl.startsWith(window.location.origin)) {
+        window.history.replaceState(null, '', shareUrl);
+      }
       await navigator.clipboard.writeText(shareUrl);
       setCopiedLink(true);
       onNotify('Route link copied to clipboard');
@@ -85,20 +136,40 @@ export function ShareRouteModal({
     }
   };
 
+  const handleCopyTurns = async () => {
+    const text = formatRouteTurnsText(route, routeName, elevationProfile);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTurns(true);
+      onNotify('Turns to take copied to clipboard');
+      window.setTimeout(() => setCopiedTurns(false), 2000);
+    } catch {
+      const pngName = slugifyRouteFilename(baseName).replace(/\.png$/i, '-turns.txt');
+      downloadTurnsTextFile(text, pngName);
+      onNotify(`Downloaded ${pngName}`);
+    }
+  };
+
+  const handleDownloadTurns = () => {
+    const text = formatRouteTurnsText(route, routeName, elevationProfile);
+    const filename = slugifyRouteFilename(baseName).replace(/\.png$/i, '-turns.txt');
+    downloadTurnsTextFile(text, filename);
+    onNotify(`Downloaded ${filename}`);
+  };
+
   const handleCopyPng = async () => {
     if (!canvasRef.current || busy) return;
     setBusy(true);
     try {
+      drawPreview();
       const ok = await copyCanvasPng(canvasRef.current);
       if (ok) {
         setCopiedPng(true);
         onNotify('Route PNG copied to clipboard');
         window.setTimeout(() => setCopiedPng(false), 2200);
       } else {
-        await downloadCanvasPng(
-          canvasRef.current,
-          slugifyRouteFilename(routeName || `${route.originLabel}-to-${route.destLabel}`),
-        );
+        const filename = slugifyRouteFilename(baseName);
+        await downloadCanvasPng(canvasRef.current, filename);
         onNotify('Clipboard image copy unavailable here — downloaded PNG instead');
       }
     } catch {
@@ -112,9 +183,8 @@ export function ShareRouteModal({
     if (!canvasRef.current || busy) return;
     setBusy(true);
     try {
-      const filename = slugifyRouteFilename(
-        routeName || `${route.originLabel}-to-${route.destLabel}`,
-      );
+      drawPreview();
+      const filename = slugifyRouteFilename(baseName);
       await downloadCanvasPng(canvasRef.current, filename);
       onNotify(`Downloaded ${filename}`);
     } finally {
@@ -122,26 +192,16 @@ export function ShareRouteModal({
     }
   };
 
-  const handleRefreshMapCapture = () => {
-    if (!canvasRef.current || !route) return;
-    renderRouteCardToCanvas(canvasRef.current, {
-      route,
-      elevationProfile,
-      routeName,
-      exportStyle,
-      routeOnlyBg,
-      darkMode,
-      mapCanvas: getMapCanvas(),
-      waypoints,
-    });
-  };
+  const sourceLabel = routeSource === 'custom' ? 'Custom Route' : 'Directions';
+  const modeLabel = formatModeLabel(route.mode);
+  const etaMins = Math.max(1, Math.round(route.estimatedMinutes));
 
   return (
     <div
       className="directory-scrim"
       role="dialog"
       aria-modal="true"
-      aria-label="Share and export route"
+      aria-label="Export and share route"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -149,67 +209,80 @@ export function ShareRouteModal({
       <div className="directory share-modal">
         <div className="share-modal__head">
           <div style={{ minWidth: 0, flex: 1 }}>
-            <h2 className="m3-title" style={{ fontSize: 19 }}>
-              Share &amp; Export Route
+            <h2 className="m3-title" style={{ fontSize: 18 }}>
+              Export &amp; Share Route
             </h2>
-            <p className="m3-caption">
-              Give your route a custom name, share its link, or export a PNG route card
+            <p className="share-modal__meta">
+              <span>{sourceLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span>{modeLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="m3-mono">{formatMetaDist(route.totalDistanceM)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="m3-mono">{etaMins} min</span>
+              {turns.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="m3-mono">{turns.length} steps</span>
+                </>
+              )}
             </p>
           </div>
           <button
             type="button"
             className="m3-icon-btn m3-icon-btn--sm"
             onClick={onClose}
-            aria-label="Close share dialog"
+            aria-label="Close export dialog"
           >
             <Icon name="close" size={17} />
           </button>
         </div>
 
         <div className="share-modal__body m3-scroll">
-          <div className="share-field">
-            <label className="share-field__label" htmlFor="share-route-name">
-              Route name
-            </label>
-            <input
-              id="share-route-name"
-              type="text"
-              className="share-input"
-              value={routeName}
-              maxLength={64}
-              onChange={(e) => onChangeRouteName(e.target.value)}
-              placeholder={`${route.originLabel} → ${route.destLabel}`}
-            />
-          </div>
-
-          <div className="share-field">
-            <label className="share-field__label" htmlFor="share-route-url">
-              Shareable link
-            </label>
-            <div className="share-url-row">
+          <div className="share-top-grid">
+            <div className="share-field">
+              <label className="share-field__label" htmlFor="share-route-name">
+                Route name
+              </label>
               <input
-                id="share-route-url"
+                id="share-route-name"
                 type="text"
-                readOnly
-                className="share-input m3-mono"
-                value={shareUrl}
-                onFocus={(e) => e.currentTarget.select()}
+                className="share-name-input"
+                value={routeName}
+                maxLength={64}
+                onChange={(e) => onChangeRouteName(e.target.value)}
+                placeholder={`${route.originLabel} → ${route.destLabel}`}
               />
-              <button
-                type="button"
-                className="m3-btn m3-btn--tonal m3-btn--sm"
-                onClick={handleCopyLink}
-              >
-                <Icon name={copiedLink ? 'check' : 'copy'} size={14} />
-                {copiedLink ? 'Copied' : 'Copy link'}
-              </button>
+            </div>
+
+            <div className="share-field">
+              <label className="share-field__label" htmlFor="share-route-url">
+                Share link
+              </label>
+              <div className="share-url-row">
+                <input
+                  id="share-route-url"
+                  type="text"
+                  readOnly
+                  className="share-url-input m3-mono"
+                  value={shareUrl}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+                <button
+                  type="button"
+                  className="m3-btn m3-btn--tonal m3-btn--sm"
+                  onClick={handleCopyLink}
+                >
+                  <Icon name={copiedLink ? 'check' : 'copy'} size={14} />
+                  {copiedLink ? 'Copied' : 'Copy'}
+                </button>
+              </div>
             </div>
           </div>
 
           <div className="share-export-controls">
-            <div className="share-export-controls__group">
-              <span className="share-field__label">Image layout</span>
-              <div className="m3-segmented" role="tablist" aria-label="Image export style">
+            <div className="share-export-controls__row">
+              <div className="m3-segmented" role="tablist" aria-label="Image layout">
                 <button
                   type="button"
                   role="tab"
@@ -218,7 +291,7 @@ export function ShareRouteModal({
                   onClick={() => setExportStyle('whole-map')}
                 >
                   <Icon name="overview" size={14} />
-                  Whole map
+                  <span>Whole map</span>
                 </button>
                 <button
                   type="button"
@@ -228,15 +301,12 @@ export function ShareRouteModal({
                   onClick={() => setExportStyle('route-only')}
                 >
                   <Icon name="draw" size={14} />
-                  Route only
+                  <span>Route only</span>
                 </button>
               </div>
-            </div>
 
-            {exportStyle === 'route-only' ? (
-              <div className="share-export-controls__group">
-                <span className="share-field__label">Background</span>
-                <div className="m3-segmented" role="tablist" aria-label="Route only background">
+              {exportStyle === 'route-only' ? (
+                <div className="m3-segmented" role="tablist" aria-label="Route-only canvas style">
                   <button
                     type="button"
                     role="tab"
@@ -253,7 +323,7 @@ export function ShareRouteModal({
                     className={`m3-segmented__item${routeOnlyBg === 'light' ? ' is-active' : ''}`}
                     onClick={() => setRouteOnlyBg('light')}
                   >
-                    Light card
+                    Light
                   </button>
                   <button
                     type="button"
@@ -262,24 +332,45 @@ export function ShareRouteModal({
                     className={`m3-segmented__item${routeOnlyBg === 'dark' ? ' is-active' : ''}`}
                     onClick={() => setRouteOnlyBg('dark')}
                   >
-                    Dark card
+                    Dark
                   </button>
                 </div>
-              </div>
-            ) : (
-              <div className="share-export-controls__group" style={{ justifyContent: 'flex-end' }}>
-                <span className="share-field__label">&nbsp;</span>
+              ) : (
                 <button
                   type="button"
                   className="m3-btn m3-btn--outlined m3-btn--sm"
-                  onClick={handleRefreshMapCapture}
-                  title="Re-capture current map camera view"
+                  onClick={drawPreview}
+                  title="Re-capture current 3D map camera view"
                 >
                   <Icon name="reset" size={13} />
-                  Re-capture view
+                  Re-capture map
                 </button>
-              </div>
-            )}
+              )}
+            </div>
+
+            <div className="share-export-toggles">
+              <button
+                type="button"
+                className={`share-option-toggle${includeTurns ? ' is-active' : ''}`}
+                aria-pressed={includeTurns}
+                onClick={() => setIncludeTurns((v) => !v)}
+              >
+                <Icon name={includeTurns ? 'check' : 'directions'} size={13} />
+                <span>Include turns to take</span>
+              </button>
+
+              {exportStyle === 'route-only' && (
+                <button
+                  type="button"
+                  className={`share-option-toggle${showRoadGrid ? ' is-active' : ''}`}
+                  aria-pressed={showRoadGrid}
+                  onClick={() => setShowRoadGrid((v) => !v)}
+                >
+                  <Icon name={showRoadGrid ? 'check' : 'layers'} size={13} />
+                  <span>Faded road grid outline</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div
@@ -298,27 +389,49 @@ export function ShareRouteModal({
         </div>
 
         <div className="share-modal__foot">
-          <span className="m3-caption" style={{ flex: 1, minWidth: 0 }}>
-            Includes route name, distance, ETA, elevation profile, steps &amp; turns
-          </span>
-          <button
-            type="button"
-            className="m3-btn m3-btn--tonal m3-btn--sm"
-            onClick={handleCopyPng}
-            disabled={busy}
-          >
-            <Icon name={copiedPng ? 'check' : 'copy'} size={14} />
-            {copiedPng ? 'Copied PNG' : 'Copy PNG'}
-          </button>
-          <button
-            type="button"
-            className="m3-btn m3-btn--filled m3-btn--sm"
-            onClick={handleDownloadPng}
-            disabled={busy}
-          >
-            <Icon name="download" size={14} />
-            Download PNG
-          </button>
+          <div className="share-modal__turns-actions">
+            <button
+              type="button"
+              className="m3-btn m3-btn--outlined m3-btn--sm"
+              onClick={handleCopyTurns}
+              disabled={turns.length === 0}
+              title="Copy numbered turn-by-turn directions to clipboard"
+            >
+              <Icon name={copiedTurns ? 'check' : 'copy'} size={13} />
+              {copiedTurns ? 'Copied turns' : 'Copy turns'}
+            </button>
+            <button
+              type="button"
+              className="m3-btn m3-btn--outlined m3-btn--sm"
+              onClick={handleDownloadTurns}
+              disabled={turns.length === 0}
+              title="Download numbered turns as a plain text guide"
+            >
+              <Icon name="download" size={13} />
+              Turns .txt
+            </button>
+          </div>
+
+          <div className="share-modal__png-actions">
+            <button
+              type="button"
+              className="m3-btn m3-btn--tonal m3-btn--sm"
+              onClick={handleCopyPng}
+              disabled={busy}
+            >
+              <Icon name={copiedPng ? 'check' : 'copy'} size={14} />
+              {copiedPng ? 'Copied PNG' : 'Copy PNG'}
+            </button>
+            <button
+              type="button"
+              className="m3-btn m3-btn--filled m3-btn--sm"
+              onClick={handleDownloadPng}
+              disabled={busy}
+            >
+              <Icon name="download" size={14} />
+              Download PNG
+            </button>
+          </div>
         </div>
       </div>
     </div>

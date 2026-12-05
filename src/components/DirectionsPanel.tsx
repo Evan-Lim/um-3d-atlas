@@ -814,12 +814,12 @@ export function DirectionsPanel({
                   type="button"
                   className="m3-btn m3-btn--outlined m3-btn--sm"
                   onClick={onOpenShareModal}
-                  title="Name route, copy link, or export PNG"
-                  aria-label="Share route or export PNG"
-                  style={{ marginLeft: 'auto' }}
+                  title="Name route, copy link, export PNG & turns"
+                  aria-label="Export route PNG, turns, or share link"
+                  style={{ marginLeft: 'auto', whiteSpace: 'nowrap' }}
                 >
                   <Icon name="share" size={14} />
-                  Share
+                  Share / PNG
                 </button>
                 <a
                   className="m3-icon-btn m3-icon-btn--sm m3-btn--outlined"
@@ -1018,8 +1018,18 @@ export function DirectionsPanel({
             <div className="section" style={{ gap: 5 }}>
               <div className="section__title">
                 <span>Route steps</span>
-                <span className="m3-mono" style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>
-                  {route.steps.length} · {formatDistance(route.totalDistanceM)}
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                  <span className="m3-mono" style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>
+                    {route.steps.length} · {formatDistance(route.totalDistanceM)}
+                  </span>
+                  <button
+                    type="button"
+                    className="route-start-gate-btn"
+                    onClick={onOpenShareModal}
+                    title="Export route PNG and turns to take"
+                  >
+                    Export PNG / turns
+                  </button>
                 </span>
               </div>
               {route.steps.map((st, idx) => {

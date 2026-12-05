@@ -3522,8 +3522,8 @@ label.layer-row {
    Share & PNG Route Card Export Modal
    ------------------------------------------------------------------ */
 .share-modal {
-  width: min(620px, 100%);
-  max-height: min(820px, calc(100vh - 36px));
+  width: min(720px, 100%);
+  max-height: min(860px, calc(100dvh - 28px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3538,22 +3538,38 @@ label.layer-row {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 14px 16px 10px;
+  padding: 14px 18px 11px;
   border-bottom: 1px solid var(--border-subtle);
+}
+.share-modal__meta {
+  margin: 3px 0 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--on-surface-variant);
 }
 .share-modal__body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 16px 16px;
+  padding: 14px 18px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
+.share-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: end;
+}
 .share-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
+  min-width: 0;
 }
 .share-field__label {
   font-size: 11px;
@@ -3562,9 +3578,10 @@ label.layer-row {
 }
 .share-name-input,
 .share-url-input {
-  height: 38px;
-  padding: 0 12px;
-  border-radius: 11px;
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background: var(--surface-low);
   color: var(--on-surface);
@@ -3580,7 +3597,8 @@ label.layer-row {
 .share-url-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
 .share-url-input {
   flex: 1;
@@ -3592,6 +3610,10 @@ label.layer-row {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-low);
+  border: 1px solid var(--border-subtle);
 }
 .share-export-controls__row {
   display: flex;
@@ -3600,29 +3622,46 @@ label.layer-row {
   flex-wrap: wrap;
   gap: 8px;
 }
-.share-bg-row {
+.share-export-toggles {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
-.share-bg-row__label {
-  font-size: 11.5px;
-  color: var(--on-surface-muted);
-}
-.share-preview-wrap {
-  display: flex;
-  flex-direction: column;
+.share-option-toggle {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-lowest);
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.share-option-toggle:hover {
+  border-color: var(--primary);
+  color: var(--on-surface);
+}
+.share-option-toggle.is-active {
+  background: var(--primary-container);
+  border-color: var(--primary);
+  color: var(--on-primary-container);
 }
 .share-preview-frame {
-  border-radius: 16px;
+  border-radius: 14px;
   border: 1px solid var(--border-subtle);
   background: var(--surface-low);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 4px;
 }
 .share-preview-frame.is-checkerboard {
   background-color: #f1f5f9;
@@ -3646,15 +3685,25 @@ label.layer-row {
   width: 100%;
   height: auto;
   display: block;
-  max-height: 360px;
+  max-height: 380px;
   object-fit: contain;
+  border-radius: 10px;
 }
-.share-modal__actions {
+.share-modal__foot {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  padding-top: 2px;
+  padding: 11px 18px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-low);
+}
+.share-modal__turns-actions,
+.share-modal__png-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 /* ------------------------------------------------------------------
@@ -4841,18 +4890,40 @@ label.layer-row {
     border-radius: 12px;
   }
   .share-modal {
-    max-height: calc(100dvh - 20px);
+    max-height: calc(100dvh - 16px);
     border-radius: 16px;
   }
   .share-modal__head {
-    padding: 12px 14px 8px;
+    padding: 12px 14px 9px;
   }
   .share-modal__body {
-    padding: 10px 14px 14px;
+    padding: 10px 14px 12px;
+    gap: 10px;
   }
-  .share-modal__actions {
-    flex-direction: column-reverse;
+  .share-top-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .share-export-controls {
+    padding: 8px 10px;
+  }
+  .share-option-toggle {
+    min-height: 38px;
+    padding: 0 12px;
+  }
+  .share-preview-canvas {
+    max-height: 250px;
+  }
+  .share-modal__foot {
+    padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+    flex-direction: column;
     align-items: stretch;
+  }
+  .share-modal__turns-actions,
+  .share-modal__png-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
   }
   /* Pinch-to-zoom is native on mobile; hide redundant zoom buttons to keep right dock sleek */
   .maplibregl-ctrl-bottom-right {

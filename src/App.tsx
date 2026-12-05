@@ -3333,11 +3333,13 @@ export function App() {
       <ShareRouteModal
         open={shareModalOpen}
         route={activeDisplayRoute}
+        routeSource={activeRouteSource}
         elevationProfile={activeElevationProfile}
         waypoints={activeDisplayWaypoints}
         routeName={activeDisplayName}
         shareUrl={currentShareUrl}
         darkMode={darkMode}
+        roadFeatures={context.roads}
         getMapCanvas={getMapCanvas}
         onChangeRouteName={(name) => {
           if (activeRouteSource === 'custom') {

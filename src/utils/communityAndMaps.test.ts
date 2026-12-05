@@ -35,6 +35,11 @@ import {
   UM_OVERVIEW_LANDMARK_PINS,
 } from './mapMarkerClassifier.ts';
 import { findRouteScenicSights } from './scenicHighlights.ts';
+import {
+  buildExportableTurns,
+  formatRouteTurnsText,
+  selectTurnsForPngCard,
+} from './routeImageExport.ts';
 import { CampusRouter } from '../routing/pathfinder.ts';
 import { ATLAS_CORRIDOR_BOUNDS, REPORT_CATEGORIES, type CommunityPlace } from '../types/community.ts';
 import type { ComputedRoute, ElevationGridData, GraphData, SearchItem, TransitData } from '../types/map.ts';
@@ -459,6 +464,60 @@ runTest('verifies corrected campus pin locations and discovers scenic sights alo
   for (const sight of sights) {
     assert.ok(sight.stepIndex >= 0 && sight.stepIndex < route.steps.length);
   }
+});
+
+runTest('extracts turns to take, prioritizes key maneuvers, and formats turn-by-turn text export', () => {
+  const sampleRoute: ComputedRoute = {
+    mode: 'walk',
+    stepFreeUsed: false,
+    coordinates: [
+      [101.6539, 3.1203],
+      [101.6552, 3.1208],
+      [101.6566, 3.1214],
+    ],
+    segments: [
+      {
+        coordinates: [
+          [101.6539, 3.1203],
+          [101.6552, 3.1208],
+          [101.6566, 3.1214],
+        ],
+        kind: 'footway',
+      },
+    ],
+    totalDistanceM: 480,
+    estimatedMinutes: 6,
+    shortcutCount: 0,
+    stepsCount: 0,
+    busRoutesUsed: [],
+    steps: [
+      { instruction: 'Head east on Lingkaran Budi', detail: 'Footway', distanceM: 160, kind: 'footway', coord: [101.6539, 3.1203] },
+      { instruction: 'Turn left toward Dewan Tunku Canselor', detail: 'Campus road', distanceM: 210, kind: 'road', coord: [101.6552, 3.1208] },
+      { instruction: 'Take stairs down to plaza', detail: 'Steps', distanceM: 110, kind: 'steps', coord: [101.6560, 3.1211] },
+      { instruction: 'Arrive at DTC Plaza', detail: 'Destination', distanceM: 0, kind: 'indoor', coord: [101.6566, 3.1214] },
+    ],
+    originLabel: 'Library',
+    destLabel: 'DTC Plaza',
+  };
+
+  const turns = buildExportableTurns(sampleRoute);
+  assert.equal(turns.length, 4);
+  assert.equal(turns[0].kind, 'start');
+  assert.equal(turns[1].kind, 'left');
+  assert.equal(turns[2].kind, 'steps');
+  assert.equal(turns[3].kind, 'arrive');
+  assert.equal(turns[2].cumDistanceM, 370);
+
+  const selected = selectTurnsForPngCard(turns, 3);
+  assert.equal(selected.rows.length, 3);
+  assert.equal(selected.omittedCount, 1);
+  assert.equal(selected.rows[selected.rows.length - 1].kind, 'arrive');
+
+  const text = formatRouteTurnsText(sampleRoute, 'Morning DTC Walk');
+  assert.ok(text.includes('Morning DTC Walk'));
+  assert.ok(text.includes('1. Head east on Lingkaran Budi (160 m)'));
+  assert.ok(text.includes('2. Turn left toward Dewan Tunku Canselor (210 m)'));
+  assert.ok(text.includes('4. Arrive at DTC Plaza'));
 });
 
 console.log('All community, Google Maps bridge, terrain, weather, AQI, live transit, marker tier, and scenic routing tests passed.');
