@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UM 3D Atlas</string>
+    <string name="back_exit_hint">Press back again to exit UM 3D Atlas</string>
+    <string name="export_png_saved">Saved route image to Pictures/UM 3D Atlas</string>
+    <string name="export_txt_saved">Saved route turns to Downloads/UM 3D Atlas</string>
+    <string name="export_failed">Could not save file on this device</string>
+</resources>

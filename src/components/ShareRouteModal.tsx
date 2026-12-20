@@ -9,6 +9,7 @@ import {
   renderRouteCardToCanvas,
 } from '../utils/routeImageExport';
 import { slugifyRouteFilename } from '../utils/routeTools';
+import { copyTextViaAndroidBridge } from '../utils/androidBridge';
 import type {
   ComputedRoute,
   RouteElevationProfile,
@@ -127,7 +128,9 @@ export function ShareRouteModal({
       if (shareUrl.startsWith(window.location.origin)) {
         window.history.replaceState(null, '', shareUrl);
       }
-      await navigator.clipboard.writeText(shareUrl);
+      if (!copyTextViaAndroidBridge('UM 3D Atlas Route Link', shareUrl)) {
+        await navigator.clipboard.writeText(shareUrl);
+      }
       setCopiedLink(true);
       onNotify('Route link copied to clipboard');
       window.setTimeout(() => setCopiedLink(false), 2000);
@@ -139,7 +142,9 @@ export function ShareRouteModal({
   const handleCopyTurns = async () => {
     const text = formatRouteTurnsText(route, routeName, elevationProfile);
     try {
-      await navigator.clipboard.writeText(text);
+      if (!copyTextViaAndroidBridge('UM 3D Atlas Turns', text)) {
+        await navigator.clipboard.writeText(text);
+      }
       setCopiedTurns(true);
       onNotify('Turns to take copied to clipboard');
       window.setTimeout(() => setCopiedTurns(false), 2000);

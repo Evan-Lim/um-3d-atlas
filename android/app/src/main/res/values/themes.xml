@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.UM3DAtlas" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorPrimary">@color/atlas_blue</item>
+        <item name="android:colorPrimaryDark">@color/atlas_blue_dark</item>
+        <item name="android:windowBackground">@color/atlas_surface_light</item>
+        <item name="android:statusBarColor">@color/atlas_surface_light</item>
+        <item name="android:navigationBarColor">@color/atlas_surface_light</item>
+    </style>
+</resources>

@@ -4,6 +4,10 @@ import {
   getAtlasIdentity,
   injectPngTextChunks,
 } from './atlasProvenance';
+import {
+  savePngViaAndroidBridge,
+  saveTextViaAndroidBridge,
+} from './androidBridge';
 import type {
   ComputedRoute,
   RouteElevationProfile,
@@ -1183,6 +1187,9 @@ export async function downloadCanvasPng(
 ): Promise<boolean> {
   const blob = await canvasToTaggedPngBlob(canvas);
   if (!blob) return false;
+  if (await savePngViaAndroidBridge(blob, filename)) {
+    return true;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -1195,6 +1202,9 @@ export async function downloadCanvasPng(
 }
 
 export function downloadTurnsTextFile(text: string, filename: string): void {
+  if (saveTextViaAndroidBridge(text, filename)) {
+    return;
+  }
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

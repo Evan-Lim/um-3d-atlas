@@ -110,6 +110,12 @@ import {
   mountSelfHealingAttribution,
   type SelfHealingAttributionHandle,
 } from './utils/selfHealingAttribution';
+import {
+  copyTextViaAndroidBridge,
+  notifyAndroidAppReady,
+  shareTextViaAndroidBridge,
+  syncAndroidSystemTheme,
+} from './utils/androidBridge';
 import type {
   BuildingProps,
   CampusWeatherReport,
@@ -308,6 +314,7 @@ export function App() {
     if (meta) meta.setAttribute('content', darkMode ? '#202124' : '#1a73e8');
     persistDarkMode(darkMode);
     attributionRef.current?.updateDarkMode(darkMode);
+    syncAndroidSystemTheme(darkMode);
   }, [darkMode]);
 
   // Single mutually exclusive panel/drawer state (prevents overlapping tabs/panels)
@@ -544,6 +551,47 @@ export function App() {
     const timer = window.setTimeout(() => setRerouteState('idle'), 3500);
     return () => window.clearTimeout(timer);
   }, [rerouteState]);
+
+  // Notify Kotlin Android host when mounted and register hardware Back button handler
+  useEffect(() => {
+    notifyAndroidAppReady();
+  }, []);
+
+  useEffect(() => {
+    window.__umAtlasHandleBack = () => {
+      if (shareModalOpen) {
+        setShareModalOpen(false);
+        return true;
+      }
+      if (guideOpen) {
+        setGuideOpen(false);
+        return true;
+      }
+      if (navActive) {
+        setNavActive(false);
+        setNavSimulating(false);
+        return true;
+      }
+      if (overviewActive) {
+        setOverviewActive(false);
+        setOverviewSimulating(false);
+        return true;
+      }
+      if (pickTarget !== null || communityPickMode) {
+        setPickTarget(null);
+        setCommunityPickMode(false);
+        return true;
+      }
+      if (activePanel !== 'none') {
+        setActivePanel('none');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete window.__umAtlasHandleBack;
+    };
+  }, [shareModalOpen, guideOpen, navActive, overviewActive, pickTarget, communityPickMode, activePanel]);
 
   // Fetch static UM dataset on mount using two-stage parallel hydration:
   // Stage 1 loads core 3D map geometry & transit immediately so the map becomes interactive right away;
@@ -1918,8 +1966,15 @@ export function App() {
     } catch {
       // Ignore cross-origin history guard on embedded/foreign hosts
     }
+    if (shareTextViaAndroidBridge('UM 3D Atlas Place', shareUrl)) {
+      copyTextViaAndroidBridge('UM 3D Atlas Place', shareUrl);
+      setLocationNotice('Share sheet opened');
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(shareUrl);
+      if (!copyTextViaAndroidBridge('UM 3D Atlas Place', shareUrl)) {
+        await navigator.clipboard.writeText(shareUrl);
+      }
       setLocationNotice('Place link copied to clipboard');
     } catch {
       setLocationNotice('Place link updated in address bar');

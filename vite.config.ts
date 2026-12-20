@@ -21,6 +21,18 @@ export default defineConfig({
   define: {
     __ATLAS_BUILD_ID__: JSON.stringify(BUILD_ID),
   },
+  server: {
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
+    hmr: false,
+    watch: {
+      ignored: ['**/android/**', '**/netlify-dist/**', '**/promo-video/**'],
+    },
+  },
+  optimizeDeps: {
+    entries: ['index.html'],
+  },
   build: {
     outDir: 'dist',
     sourcemap: false,
